@@ -193,10 +193,3 @@ export async function fetchSetsPage(
 }
 
 /** The single biggest set ever (1 read). */
-export async function fetchBestSet(uid: string): Promise<SavedSet | null> {
-  const snap = await getDocs(
-    query(collection(getDb(), "users", uid, "sets"), orderBy("reps", "desc"), limit(1)),
-  );
-  const d = snap.docs[0];
-  return d ? ({ ...(d.data() as Omit<SavedSet, "id" | "pending">), id: d.id, pending: false } as SavedSet) : null;
-}

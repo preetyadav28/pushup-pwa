@@ -24,6 +24,7 @@ function Dinners({ user }: { user: User }) {
   const myPending = claims.find((c) => c.uid === user.uid && claimStatus(c) === "pending");
   const sorted = [...rows].sort((a, b) => b.dinnersDue - a.dinnersDue || a.name.localeCompare(b.name));
   const totalDue = rows.reduce((n, r) => n + r.dinnersDue, 0);
+  const totalAll = rows.reduce((n, r) => n + r.dinnersTotal, 0);
   const history = [...claims].sort((a, b) => b.createdAtMs - a.createdAtMs).slice(0, 20);
 
   const claim = async () => {
@@ -55,7 +56,10 @@ function Dinners({ user }: { user: User }) {
   return (
     <main className="screen page">
       <h1 className="page__title">Dinners</h1>
-      <p className="page__intro">Miss a day, even by one pushup, and you owe the group a dinner.</p>
+      <p className="page__intro">
+        Miss a day, even by one pushup, and you owe the group a dinner. Total counts every dinner owed this year,
+        including ones already hosted.
+      </p>
       {error && <p className="card__text">{error}</p>}
 
       <DinnerConfirmations claims={claims} rows={rows} me={user.uid} />
@@ -90,8 +94,12 @@ function Dinners({ user }: { user: User }) {
 
       <section className="card board">
         <div className="card__row board__head">
-          <h2 className="card__heading">Dinners owed</h2>
-          {!loading && <span className="everyone__count">{totalDue} in total</span>}
+          <h2 className="card__heading">Dinners</h2>
+          {!loading && (
+            <span className="everyone__count">
+              {totalDue} due · {totalAll} total
+            </span>
+          )}
         </div>
         {loading && rows.length === 0 ? (
           <p className="card__text">Loading…</p>
@@ -104,9 +112,15 @@ function Dinners({ user }: { user: User }) {
                   <span className="board__nametext">{r.name}</span>
                   {r.uid === user.uid && <small>you</small>}
                 </span>
-                <span className={`dinner-count ${r.dinnersDue > 0 ? "dinner-count--due" : ""}`}>
-                  {r.dinnersDue}
-                  <small> {r.dinnersDue === 1 ? "dinner" : "dinners"}</small>
+                <span className="dinner-nums">
+                  <span className={`dinner-num ${r.dinnersDue > 0 ? "dinner-num--due" : ""}`}>
+                    <strong>{r.dinnersDue}</strong>
+                    <small>due</small>
+                  </span>
+                  <span className="dinner-num">
+                    <strong>{r.dinnersTotal}</strong>
+                    <small>total</small>
+                  </span>
                 </span>
               </li>
             ))}

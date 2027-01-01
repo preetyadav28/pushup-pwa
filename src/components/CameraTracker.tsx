@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { NormalizedLandmark, PoseLandmarker } from "@mediapipe/tasks-vision";
 import { useCamera } from "@/hooks/useCamera";
@@ -198,6 +199,10 @@ export default function CameraTracker({ mode, challenge, todayReps, todayLoaded 
   /** Today's reps before this set, captured at Start (for challenge progress). */
   const baselineRef = useRef(0);
   const goalAnnouncedRef = useRef(false);
+  /** Today's target reached: the set ends and saves by itself (no extra reps). */
+  const autoDoneRef = useRef(false);
+  const [autoDone, setAutoDone] = useState(false);
+  const router = useRouter();
   const challengeRef = useRef(challenge);
   challengeRef.current = challenge;
   const modeRef = useRef(mode);
@@ -267,7 +272,11 @@ export default function CameraTracker({ mode, challenge, todayReps, todayLoaded 
           if (modeRef.current === "challenge" && !goalAnnouncedRef.current && total >= ch.target) {
             goalAnnouncedRef.current = true;
             speak(`${spoken}. Day ${ch.dayOfYear} complete!`, sounds.ready, 0);
-            showFeedback(`Day ${ch.dayOfYear} done! Keep going or tap Finish`, "good");
+            showFeedback(`Day ${ch.dayOfYear} done!`, "good");
+            if (!autoDoneRef.current) {
+              autoDoneRef.current = true;
+              setAutoDone(true); // an effect ends and saves the set
+            }
           } else {
             speak(String(spoken), sounds.rep, 0);
           }
@@ -455,6 +464,8 @@ export default function CameraTracker({ mode, challenge, todayReps, todayLoaded 
       else if (access === "unavailable") motionRef.current = "unavailable";
     });
     resetSetRecords();
+    autoDoneRef.current = false;
+    setAutoDone(false);
     setSummary(null);
     setSaveState({ status: "idle" });
     setEnabled(true);
@@ -485,7 +496,8 @@ export default function CameraTracker({ mode, challenge, todayReps, todayLoaded 
   const finish = () => {
     const started = sessionStartRef.current;
     const counter = counterRef.current;
-    stopSpeech();
+    // Let "Day N complete!" finish speaking when the target ended the set.
+    if (!autoDoneRef.current) stopSpeech();
 
     const now = performance.now();
     if (hiddenSinceRef.current !== null) {
@@ -493,7 +505,8 @@ export default function CameraTracker({ mode, challenge, todayReps, todayLoaded 
       hiddenSinceRef.current = null;
     }
     const durationMs = started === null ? 0 : Math.round(now - started);
-    const reps = counter.snapshot.count;
+    // Never more than today's target (the server refuses extra reps too).
+    const reps = Math.min(counter.snapshot.count, Math.max(0, challengeRef.current.target - baselineRef.current));
     const attempts = counter.attempts;
     const stats = counter.trackingStats;
     const fpsSt = fpsStatsRef.current;
@@ -524,6 +537,20 @@ export default function CameraTracker({ mode, challenge, todayReps, todayLoaded 
     setEnabled(false);
     if (set) persist(set);
   };
+
+  // Target reached: end and save the set straight away.
+  const finishRef = useRef(finish);
+  finishRef.current = finish;
+  useEffect(() => {
+    if (autoDone && !summary) finishRef.current();
+  }, [autoDone, summary]);
+
+  // Once it's saved, go back home.
+  useEffect(() => {
+    if (!autoDone || (saveState.status !== "synced" && saveState.status !== "queued")) return;
+    const id = setTimeout(() => router.replace("/"), 2500);
+    return () => clearTimeout(id);
+  }, [autoDone, saveState.status, router]);
 
   // ----- Summary -----
   if (summary) {
@@ -597,10 +624,15 @@ export default function CameraTracker({ mode, challenge, todayReps, todayLoaded 
             )}
           </div>
         )}
-        <button type="button" className="btn btn--primary" onClick={start}>
-          Start another set
-        </button>
-        <Link href="/" className="btn btn--ghost">
+        {baselineRef.current + summary.reps < challenge.target && (
+          <button type="button" className="btn btn--primary" onClick={start}>
+            Start another set
+          </button>
+        )}
+        {autoDone && (saveState.status === "synced" || saveState.status === "queued") && (
+          <p className="tracker__note">Going back home…</p>
+        )}
+        <Link href="/" className={`btn ${baselineRef.current + summary.reps < challenge.target ? "btn--ghost" : "btn--primary"}`}>
           Done
         </Link>
       </div>
@@ -633,9 +665,20 @@ export default function CameraTracker({ mode, challenge, todayReps, todayLoaded 
             one beeps.
           </li>
         </ol>
-        <button type="button" className="btn btn--primary" onClick={start} disabled={!todayLoaded}>
-          {todayLoaded ? "Start" : "Loading today's sets…"}
-        </button>
+        {todayLoaded && todayReps >= challenge.target ? (
+          <>
+            <p className="tracker__note">
+              Day {challenge.dayOfYear} is already done ({todayReps} / {challenge.target}). See you tomorrow!
+            </p>
+            <Link href="/" className="btn btn--primary">
+              Back home
+            </Link>
+          </>
+        ) : (
+          <button type="button" className="btn btn--primary" onClick={start} disabled={!todayLoaded}>
+            {todayLoaded ? "Start" : "Loading today's sets…"}
+          </button>
+        )}
         {modelStatus === "error" && (
           <p className="tracker__error">
             The pose model failed to download. Check your connection and reload.

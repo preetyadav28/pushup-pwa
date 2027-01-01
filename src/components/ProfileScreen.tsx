@@ -99,12 +99,14 @@ export default function ProfileScreen() {
           {loading
             ? "Loading today…"
             : done
-              ? `Done for today 🎉${totalReps > today.target ? ` (+${totalReps - today.target} extra)` : ""}`
+              ? "Done for today 🎉 See you tomorrow."
               : `${remaining} to go. Every full pushup today counts.`}
         </p>
-        <Link href="/train" className="btn btn--primary">
-          {done ? "Do more" : totalReps > 0 ? "Continue challenge" : "Start challenge"}
-        </Link>
+        {!done && (
+          <Link href="/train" className="btn btn--primary">
+            {totalReps > 0 ? "Continue challenge" : "Start challenge"}
+          </Link>
+        )}
       </section>
 
       <DinnerConfirmations claims={claims} rows={rows} me={user.uid} />

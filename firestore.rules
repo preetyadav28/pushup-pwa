@@ -14,7 +14,8 @@ rules_version = '2';
 //   - saved sets can't be edited or deleted
 //
 // Daily summaries (users/{uid}/days/{date}) can only change together with a
-// brand-new set, and must go up by exactly that set's reps. Everyone signed in
+// brand-new set, and must go up by exactly that set's reps, never past the
+// day's target (no extra logging once the day is done). Everyone signed in
 // can read everyone's daily summaries and profiles (the group board).
 //
 // Profiles: your join date (startDate) is set once, near today, and can't be
@@ -121,6 +122,7 @@ service cloud.firestore {
           && s.date == date
           && d.dayOfYear == s.dayOfYear && d.target == s.dayOfYear
           && d.reps == oldReps + s.reps
+          && d.reps <= s.dayOfYear
           && d.verifiedReps == oldVerified + (s.verified ? s.reps : 0)
           && d.sets == oldSets + 1
           && d.updatedAt == request.time;

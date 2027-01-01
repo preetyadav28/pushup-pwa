@@ -16,7 +16,12 @@ export type PersonRow = {
   done: boolean;
   missed: number;
   streak: number;
+  /** Dinners still owed. */
   dinnersDue: number;
+  /** Every dinner owed this year (one per missed day), hosted ones included. */
+  dinnersTotal: number;
+  /** Dinners hosted and confirmed by everyone. */
+  dinnersHosted: number;
   days: DaySummary[];
 };
 
@@ -84,6 +89,7 @@ export function useEveryone(enabled: boolean) {
       const days = daysBy[p.uid] ?? [];
       const todayReps = days.find((d) => d.date === today.date)?.reps ?? 0;
       const missed = missedDays(days, p.startDate ?? null, today.date).length;
+      const due = dinnersDue(missed, claims, p.uid, year);
       return {
         uid: p.uid,
         name: publicName(p),
@@ -93,7 +99,9 @@ export function useEveryone(enabled: boolean) {
         done: todayReps >= today.target,
         missed,
         streak: streaks(days, today.date).current,
-        dinnersDue: dinnersDue(missed, claims, p.uid, year),
+        dinnersDue: due,
+        dinnersTotal: missed,
+        dinnersHosted: missed - due,
         days,
       };
     });
