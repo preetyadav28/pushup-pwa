@@ -1,7 +1,11 @@
 /**
- * Simulation tests for the rep counter. Each test synthesizes a stream of
- * MediaPipe-style landmarks for a person doing pushups in front of the camera
- * (with camera noise), feeds it through RepCounter, and checks the count.
+ * Side-view simulation tests for the rep counter.
+ *
+ * A jointed stick figure with real limb lengths (cm) is posed for each frame:
+ * the elbow angle drives the rep; the shoulder is solved so the body pivots at
+ * the toes (full pushup) or at the knees (knee pushup); hips can sag or pike.
+ * The figure is projected into a 640×480 landscape frame with camera noise,
+ * fed to RepCounter, and the count checked.
  *
  * Run: npm run test:reps
  */
@@ -9,9 +13,93 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { RepCounter, type Landmark, type CounterEvent } from "../src/lib/repCounter";
 
-const FRAME_W = 640;
-const FRAME_H = 480;
-const TOP = 1.4; // shoulders 1.4 shoulder-widths above the hands at lockout
+type V = { x: number; y: number };
+
+const UPPER_ARM = 31;
+const FOREARM = 29;
+const TORSO = 52;
+const THIGH = 45;
+const SHIN = 45;
+
+function circleIntersect(c1: V, r1: number, c2: V, r2: number): [V, V] | null {
+  const dx = c2.x - c1.x;
+  const dy = c2.y - c1.y;
+  const d = Math.hypot(dx, dy);
+  if (d > r1 + r2 || d < Math.abs(r1 - r2) || d === 0) return null;
+  const a = (r1 * r1 - r2 * r2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, r1 * r1 - a * a));
+  const mx = c1.x + (a * dx) / d;
+  const my = c1.y + (a * dy) / d;
+  return [
+    { x: mx + (h * dy) / d, y: my - (h * dx) / d },
+    { x: mx - (h * dy) / d, y: my + (h * dx) / d },
+  ];
+}
+
+type Mode = "full" | "knees-flat" | "knees-raised";
+type PoseOpts = {
+  mode?: Mode;
+  hipOffset?: number; // cm, + pike (up), − sag (down)
+};
+
+/** World pose (cm, y up, facing +x, hands at the origin) for an elbow angle. */
+function pose(elbowDeg: number, o: PoseOpts = {}) {
+  const mode = o.mode ?? "full";
+  const W: V = { x: 0, y: 0 };
+  const th = (elbowDeg * Math.PI) / 180;
+  const d = Math.sqrt(UPPER_ARM ** 2 + FOREARM ** 2 - 2 * UPPER_ARM * FOREARM * Math.cos(th));
+
+  const pivot: V = mode === "full" ? { x: -138, y: 8 } : { x: -88, y: 5 };
+  const radius = mode === "full" ? TORSO + THIGH + SHIN : TORSO + THIGH;
+  const sol = circleIntersect(W, d, pivot, radius);
+  if (!sol) throw new Error(`no shoulder solution for ${elbowDeg}°`);
+  const S = sol[0].y > sol[1].y ? sol[0] : sol[1];
+
+  const elbowSol = circleIntersect(S, UPPER_ARM, W, FOREARM);
+  if (!elbowSol) throw new Error("no elbow solution");
+  const E = elbowSol[0].x < elbowSol[1].x ? elbowSol[0] : elbowSol[1]; // points toward the feet
+
+  const along = (a: V, b: V, dist: number): V => {
+    const l = Math.hypot(b.x - a.x, b.y - a.y);
+    return { x: a.x + ((b.x - a.x) * dist) / l, y: a.y + ((b.y - a.y) * dist) / l };
+  };
+  // Unit normal to the body line pointing up (away from the floor).
+  const bx = pivot.x - S.x;
+  const by = pivot.y - S.y;
+  const bl = Math.hypot(bx, by);
+  let nx = -by / bl;
+  let ny = bx / bl;
+  if (ny < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  const off = o.hipOffset ?? 0;
+  const Hline = along(S, pivot, TORSO);
+  const H: V = { x: Hline.x + nx * off, y: Hline.y + ny * off };
+
+  let K: V;
+  let A: V;
+  if (mode === "full") {
+    K = along(H, pivot, THIGH);
+    A = pivot;
+  } else {
+    K = pivot;
+    A = mode === "knees-flat" ? { x: K.x - SHIN, y: 7 } : { x: K.x - 30, y: 32 };
+  }
+  const toe: V = mode === "knees-raised" ? { x: A.x - 4, y: A.y + 4 } : { x: A.x + 4, y: 0 };
+  const heel: V = { x: A.x - 5, y: A.y + 2 };
+  const nose: V = { x: S.x + 14, y: S.y + 8 };
+  return { S, E, W, H, K, A, toe, heel, nose };
+}
+
+type FrameOpts = PoseOpts & {
+  noisePx?: number;
+  scale?: number; // px per cm
+  facing?: "right" | "left";
+  rotated?: boolean; // phone held portrait / person upright in the image
+  visible?: boolean;
+  wristShiftPx?: number;
+};
 
 function rng(seed: number) {
   let a = seed;
@@ -24,228 +112,249 @@ function rng(seed: number) {
   };
 }
 
-type FrameOpts = {
-  shoulderWidthPx?: number;
-  noisePx?: number;
-  shoulderVis?: number;
-  wristOffsetY?: number; // px, moves the hands (for cheating tests)
-  visible?: boolean;
-};
-
-class Sim {
+export class Sim {
   private t = 0;
   private readonly rand: () => number;
   readonly counter = new RepCounter();
   readonly events: CounterEvent[] = [];
 
-  constructor(private readonly fps = 30, seed = 1) {
+  constructor(
+    private readonly fps = 30,
+    seed = 1,
+  ) {
     this.rand = rng(seed);
   }
 
-  private gauss(): number {
+  private gauss() {
     const u = Math.max(this.rand(), 1e-9);
-    const v = this.rand();
-    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * this.rand());
   }
 
-  private frame(s: number, o: FrameOpts): Landmark[] | undefined {
-    if (o.visible === false) return undefined;
-    const W = o.shoulderWidthPx ?? 180;
-    const n = o.noisePx ?? 3;
-    const wristY = 420 + (o.wristOffsetY ?? 0);
-    const shoulderY = 420 - s * W;
-    const j = () => this.gauss() * n;
-    const lm: Landmark[] = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, visibility: 0.9 }));
-    const put = (i: number, x: number, y: number, vis = 0.95) => {
-      lm[i] = { x: (x + j()) / FRAME_W, y: (y + j()) / FRAME_H, visibility: vis };
+  private frame(elbow: number, o: FrameOpts) {
+    const rotated = o.rotated ?? false;
+    const width = rotated ? 480 : 640;
+    const height = rotated ? 640 : 480;
+    if (o.visible === false) return { lm: undefined, width, height };
+
+    const p = pose(elbow, o);
+    const scale = o.scale ?? 2.7;
+    const noise = o.noisePx ?? 3;
+    const project = (v: V, far = false) => {
+      let x = 470 + v.x * scale + (far ? 2 : 0);
+      let y = 400 - v.y * scale + (far ? -2 : 0);
+      if ((o.facing ?? "right") === "left") x = 640 - x;
+      if (v === p.W) x += o.wristShiftPx ?? 0;
+      if (rotated) [x, y] = [480 - y, x]; // rotate 90° into a portrait frame
+      return { x: (x + this.gauss() * noise) / width, y: (y + this.gauss() * noise) / height };
     };
-    const sv = o.shoulderVis ?? 0.95;
-    put(0, 320, shoulderY - 0.5 * W); // nose
-    put(11, 320 - W / 2, shoulderY, sv);
-    put(12, 320 + W / 2, shoulderY, sv);
-    put(13, 320 - W * 0.65, (shoulderY + wristY) / 2);
-    put(14, 320 + W * 0.65, (shoulderY + wristY) / 2);
-    put(15, 320 - W * 0.6, wristY);
-    put(16, 320 + W * 0.6, wristY);
-    return lm;
+
+    const lm: Landmark[] = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, visibility: 0.1 }));
+    const put = (near: number, far: number, v: V) => {
+      lm[near] = { ...project(v), visibility: 0.95 };
+      lm[far] = { ...project(v, true), visibility: 0.35 }; // far side, partly hidden
+    };
+    // Facing right, the camera sees the body's left side.
+    put(11, 12, p.S);
+    put(13, 14, p.E);
+    put(15, 16, p.W);
+    put(23, 24, p.H);
+    put(25, 26, p.K);
+    put(27, 28, p.A);
+    put(29, 30, p.heel);
+    put(31, 32, p.toe);
+    lm[0] = { ...project(p.nose), visibility: 0.95 };
+    return { lm, width, height };
   }
 
-  private step(s: number, o: FrameOpts) {
-    const evs = this.counter.update(this.frame(s, o), FRAME_W, FRAME_H, this.t);
-    this.events.push(...evs);
+  private step(elbow: number, o: FrameOpts) {
+    const f = this.frame(elbow, o);
+    this.events.push(...this.counter.update(f.lm, f.width, f.height, this.t));
     this.t += 1000 / this.fps;
   }
 
-  hold(s: number, ms: number, o: FrameOpts = {}) {
-    const frames = Math.round((ms / 1000) * this.fps);
-    for (let i = 0; i < frames; i++) this.step(s, o);
+  hold(elbow: number, ms: number, o: FrameOpts = {}) {
+    const n = Math.round((ms / 1000) * this.fps);
+    for (let i = 0; i < n; i++) this.step(elbow, o);
     return this;
   }
 
-  /** One rep: top → bottom → top over periodMs (cosine profile). */
-  rep(periodMs: number, bottomRatio: number, o: FrameOpts = {}, optsAtBottom: FrameOpts = {}, bottomWindow = 0.2) {
-    const frames = Math.max(2, Math.round((periodMs / 1000) * this.fps));
-    const bottom = TOP * bottomRatio;
-    for (let i = 0; i < frames; i++) {
-      const u = i / frames;
-      const s = bottom + ((TOP - bottom) * (1 + Math.cos(2 * Math.PI * u))) / 2;
-      const nearBottom = Math.abs(u - 0.5) < bottomWindow;
-      this.step(s, nearBottom ? { ...o, ...optsAtBottom } : o);
+  /** One rep: top (172°) → bottom → top over periodMs. */
+  rep(periodMs: number, bottom: number, o: FrameOpts = {}, atBottom: FrameOpts = {}, top = 172) {
+    const n = Math.max(2, Math.round((periodMs / 1000) * this.fps));
+    for (let i = 0; i < n; i++) {
+      const u = i / n;
+      const e = bottom + ((top - bottom) * (1 + Math.cos(2 * Math.PI * u))) / 2;
+      this.step(e, Math.abs(u - 0.5) < 0.15 ? { ...o, ...atBottom } : o);
     }
     return this;
   }
 
-  reps(n: number, periodMs: number, bottomRatio: number, o: FrameOpts = {}, atBottom: FrameOpts = {}, bottomWindow = 0.2) {
-    for (let i = 0; i < n; i++) this.rep(periodMs, bottomRatio, o, atBottom, bottomWindow);
+  reps(n: number, periodMs: number, bottom: number, o: FrameOpts = {}, atBottom: FrameOpts = {}) {
+    for (let i = 0; i < n; i++) this.rep(periodMs, bottom, o, atBottom);
     return this;
   }
 
-  /** Start: hold the top so the counter calibrates. */
   start(o: FrameOpts = {}) {
-    return this.hold(TOP, 1500, o);
+    return this.hold(172, 1500, o);
   }
 
   get count() {
     return this.counter.snapshot.count;
+  }
+  rejected(reason: string) {
+    return this.events.filter((e) => e.type === "rejected" && e.reason === reason).length;
   }
   countOf(type: CounterEvent["type"]) {
     return this.events.filter((e) => e.type === type).length;
   }
 }
 
-test("calibrates after holding the top position", () => {
+const TOP = 172;
+
+// --- Basics -----------------------------------------------------------------
+
+test("calibrates after holding the top of a proper plank", () => {
   const sim = new Sim().start();
   assert.equal(sim.countOf("calibrated"), 1);
   assert.equal(sim.counter.snapshot.phase, "ready");
 });
 
-test("counts 10 normal full reps", () => {
-  const sim = new Sim().start().reps(10, 1500, 0.45).hold(TOP, 500);
+test("counts 10 full pushups", () => {
+  const sim = new Sim().start().reps(10, 1500, 65).hold(TOP, 500);
   assert.equal(sim.count, 10);
 });
 
-test("counts 10 rushed but complete reps (0.5 s each)", () => {
-  const sim = new Sim().start().reps(10, 500, 0.45).hold(TOP, 500);
+test("counts rushed but complete pushups (0.5 s each)", () => {
+  const sim = new Sim().start().reps(10, 500, 65).hold(TOP, 500);
   assert.equal(sim.count, 10);
 });
 
-test("counts very fast complete reps (0.4 s) on a slow phone (15 fps)", () => {
-  const sim = new Sim(15).start().reps(10, 400, 0.45).hold(TOP, 500);
+test("counts very fast full pushups (0.45 s) at 15 fps", () => {
+  const sim = new Sim(15).start().reps(10, 450, 65).hold(TOP, 500);
   assert.equal(sim.count, 10);
 });
 
-test("counts reps at 10 fps (CPU fallback)", () => {
-  const sim = new Sim(10).start().reps(10, 800, 0.45).hold(TOP, 500);
+test("counts full pushups at 10 fps", () => {
+  const sim = new Sim(10).start().reps(10, 900, 65).hold(TOP, 500);
   assert.equal(sim.count, 10);
 });
 
-test("counts reps that only just reach 90° elbows (bottom at 55%)", () => {
-  const sim = new Sim().start().reps(8, 1200, 0.55).hold(TOP, 500);
+test("counts pushups that reach exactly 90° elbows", () => {
+  const sim = new Sim().start().reps(8, 1200, 88).hold(TOP, 500);
   assert.equal(sim.count, 8);
 });
 
-test("does NOT count half reps, and cues 'go lower'", () => {
-  const sim = new Sim().start().reps(10, 1000, 0.75).hold(TOP, 500);
-  assert.equal(sim.count, 0);
-  assert.ok(sim.countOf("shallow") >= 9, `expected shallow cues, got ${sim.countOf("shallow")}`);
+test("counts when filmed facing the other way", () => {
+  const sim = new Sim().start({ facing: "left" }).reps(6, 1200, 65, { facing: "left" }).hold(TOP, 500, { facing: "left" });
+  assert.equal(sim.count, 6);
 });
 
-test("mixed set: 5 full + 3 half + 2 full = 7", () => {
-  const sim = new Sim().start().reps(5, 1200, 0.45).reps(3, 900, 0.75).reps(2, 1200, 0.45).hold(TOP, 500);
+// --- Depth ------------------------------------------------------------------
+
+test("half pushups (elbows ~115°) don't count and cue 'go lower'", () => {
+  const sim = new Sim().start().reps(8, 1000, 115).hold(TOP, 500);
+  assert.equal(sim.count, 0);
+  assert.ok(sim.countOf("shallow") >= 7, `shallow cues: ${sim.countOf("shallow")}`);
+});
+
+test("mixed: 4 full + 3 half + 3 full = 7", () => {
+  const sim = new Sim().start().reps(4, 1200, 65).reps(3, 1000, 115).reps(3, 1200, 65).hold(TOP, 500);
   assert.equal(sim.count, 7);
 });
 
-test("heavy jitter while holding the top counts nothing", () => {
-  const sim = new Sim(30, 7).start().hold(TOP, 8000, { noisePx: 8 });
+// --- Knee pushups -------------------------------------------------------------
+
+test("knee pushups (shins flat) never start counting", () => {
+  const knees = { mode: "knees-flat" as const };
+  const sim = new Sim().hold(TOP, 2000, knees).reps(8, 1200, 65, knees).hold(TOP, 500, knees);
+  assert.equal(sim.count, 0);
+  assert.equal(sim.countOf("calibrated"), 0);
+});
+
+test("switching to knee pushups (shins flat) mid-set: those reps are rejected", () => {
+  const knees = { mode: "knees-flat" as const };
+  const sim = new Sim().start().reps(3, 1200, 65).reps(5, 1200, 65, knees).hold(TOP, 500, knees);
+  assert.equal(sim.count, 3);
+  assert.ok(sim.rejected("knees") >= 4, `knees rejections: ${sim.rejected("knees")}`);
+});
+
+test("switching to knee pushups (feet raised) mid-set: those reps are rejected", () => {
+  const knees = { mode: "knees-raised" as const };
+  const sim = new Sim().start().reps(3, 1200, 65).reps(5, 1200, 65, knees).hold(TOP, 500, knees);
+  assert.equal(sim.count, 3);
+});
+
+// --- Body line ----------------------------------------------------------------
+
+test("sagging hips are rejected", () => {
+  const sag = { hipOffset: -16 };
+  const sim = new Sim().start().reps(2, 1200, 65).reps(5, 1200, 65, sag).hold(TOP, 500);
+  assert.equal(sim.count, 2);
+  assert.ok(sim.rejected("hips-sagging") >= 4, `sag rejections: ${sim.rejected("hips-sagging")}`);
+});
+
+test("piked hips are rejected", () => {
+  const pike = { hipOffset: 22 };
+  const sim = new Sim().start().reps(2, 1200, 65).reps(5, 1200, 65, pike).hold(TOP, 500);
+  assert.equal(sim.count, 2);
+  assert.ok(sim.rejected("hips-piking") >= 4, `pike rejections: ${sim.rejected("hips-piking")}`);
+});
+
+test("small natural hip movement (±4 cm) still counts", () => {
+  const sim = new Sim().start().reps(3, 1200, 65, { hipOffset: 4 }).reps(3, 1200, 65, { hipOffset: -4 }).hold(TOP, 500);
+  assert.equal(sim.count, 6);
+});
+
+test("starting in a sagging plank doesn't calibrate", () => {
+  const sim = new Sim().hold(TOP, 2000, { hipOffset: -18 });
+  assert.equal(sim.countOf("calibrated"), 0);
+  assert.match(sim.counter.snapshot.guidance, /hips/i);
+});
+
+// --- Cheating / framing ---------------------------------------------------------
+
+test("upright body in the frame (wall pushups / phone upright) never counts", () => {
+  const rot = { rotated: true };
+  const sim = new Sim().hold(TOP, 2000, rot).reps(6, 1200, 65, rot).hold(TOP, 500, rot);
   assert.equal(sim.count, 0);
 });
 
-test("noisy camera still counts every full rep without double counting", () => {
-  const sim = new Sim(30, 11).start({ noisePx: 6 }).reps(12, 1000, 0.45, { noisePx: 6 }).hold(TOP, 500, { noisePx: 6 });
+test("sliding the hands during a rep is rejected", () => {
+  const sim = new Sim().start().reps(2, 1200, 65).rep(1200, 65, {}, { wristShiftPx: 90 }).hold(TOP, 500);
+  assert.equal(sim.count, 2);
+  assert.equal(sim.rejected("hands-moved"), 1);
+});
+
+test("heavy jitter while holding the top counts nothing", () => {
+  const sim = new Sim(30, 5).start().hold(TOP, 8000, { noisePx: 7 });
+  assert.equal(sim.count, 0);
+});
+
+test("noisy camera: every full rep counted once", () => {
+  const n = { noisePx: 6 };
+  const sim = new Sim(30, 9).start(n).reps(12, 1000, 65, n).hold(TOP, 500, n);
   assert.equal(sim.count, 12);
 });
 
-test("shoulders half-hidden behind the head at the bottom still count", () => {
-  const sim = new Sim().start().reps(6, 1200, 0.45, {}, { shoulderVis: 0.3 }).hold(TOP, 500);
+test("a long tracking loss mid-rep cancels only that rep", () => {
+  const sim = new Sim().start().reps(3, 1200, 65);
+  sim.hold(70, 300).hold(70, 1500, { visible: false }).hold(70, 300);
+  sim.hold(TOP, 600).reps(3, 1200, 65).hold(TOP, 500);
   assert.equal(sim.count, 6);
+  assert.equal(sim.rejected("lost-tracking"), 1);
 });
 
-test("a brief tracking dropout at the bottom (0.3 s) doesn't lose the rep", () => {
-  // Dropout covers the middle 20% of each 1.5 s rep; the depth is seen before it.
-  const sim = new Sim().start().reps(5, 1500, 0.45, {}, { visible: false }, 0.1).hold(TOP, 500);
-  assert.equal(sim.count, 5);
-});
-
-test("a dropout hiding the whole bottom (0.6 s) still counts the rep", () => {
-  // Dropout covers the middle 40% of each rep: the required depth is never seen,
-  // but the body disappears and reappears close to it.
-  const sim = new Sim().start().reps(5, 1500, 0.45, {}, { visible: false }, 0.2).hold(TOP, 500);
-  assert.equal(sim.count, 5);
-});
-
-test("a dropout during a half rep does not invent a rep", () => {
-  const sim = new Sim().start().reps(5, 1500, 0.78, {}, { visible: false }, 0.15).hold(TOP, 500);
-  assert.equal(sim.count, 0);
-});
-
-test("a long tracking loss mid-rep cancels that rep only", () => {
-  const sim = new Sim().start().reps(3, 1200, 0.45);
-  sim.hold(TOP * 0.45, 300).hold(TOP * 0.45, 1500, { visible: false }).hold(TOP * 0.45, 300);
-  sim.hold(TOP, 600).reps(3, 1200, 0.45).hold(TOP, 500);
-  assert.equal(sim.count, 6);
-  assert.equal(sim.events.filter((e) => e.type === "rejected" && e.reason === "lost-tracking").length, 1);
-});
-
-test("waving the hands toward the shoulders is not a pushup", () => {
-  const sim = new Sim().start();
-  // Shoulders stay put; the hands move up (shrinking the gap) and back.
-  for (let i = 0; i < 6; i++) {
-    for (let k = 0; k < 30; k++) {
-      const u = k / 30;
-      const lift = (200 * (1 - Math.cos(2 * Math.PI * u))) / 2; // up to 200 px
-      sim.hold(TOP, 1000 / 30, { wristOffsetY: -lift });
-    }
-  }
-  sim.hold(TOP, 500);
-  assert.equal(sim.count, 0);
-});
-
-test("moving the phone closer mid-set (30% bigger) keeps counting", () => {
-  const sim = new Sim().start().reps(4, 1200, 0.45).reps(4, 1200, 0.45, { shoulderWidthPx: 234 }).hold(TOP, 500, { shoulderWidthPx: 234 });
+test("moving the phone closer mid-set keeps counting", () => {
+  const sim = new Sim().start().reps(4, 1200, 65).reps(4, 1200, 65, { scale: 3.2 }).hold(TOP, 500, { scale: 3.2 });
   assert.equal(sim.count, 8);
 });
 
-test("slightly soft lockouts (90% of top) still count", () => {
-  const sim = new Sim().start();
-  for (let i = 0; i < 6; i++) {
-    // Go down to 45% and only come back to ~91% of the top.
-    const frames = 36;
-    for (let k = 0; k < frames; k++) {
-      const u = k / frames;
-      const hi = TOP * 0.91;
-      const lo = TOP * 0.45;
-      const s = lo + ((hi - lo) * (1 + Math.cos(2 * Math.PI * u))) / 2;
-      sim.hold(s, 1000 / 30);
-    }
-  }
-  sim.hold(TOP * 0.91, 500);
-  assert.equal(sim.count, 6);
-});
-
-test("starting reps without holding still doesn't count until calibrated", () => {
-  const sim = new Sim().reps(3, 1000, 0.45); // never holds the top
-  assert.equal(sim.count, 0);
-  sim.start().reps(3, 1000, 0.45).hold(TOP, 500);
-  assert.equal(sim.count, 3);
-});
-
-test("reset clears the count and asks for calibration again", () => {
-  const sim = new Sim().start().reps(3, 1000, 0.45).hold(TOP, 300);
+test("reset clears the count and asks for the top hold again", () => {
+  const sim = new Sim().start().reps(3, 1000, 65).hold(TOP, 300);
   assert.equal(sim.count, 3);
   sim.counter.reset();
+  sim.reps(2, 1000, 65);
   assert.equal(sim.count, 0);
-  sim.reps(2, 1000, 0.45);
-  assert.equal(sim.count, 0);
-  sim.start().reps(2, 1000, 0.45).hold(TOP, 300);
+  sim.start().reps(2, 1000, 65).hold(TOP, 300);
   assert.equal(sim.count, 2);
 });

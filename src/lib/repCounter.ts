@@ -1,41 +1,42 @@
 import { OneEuroFilter } from "./oneEuro";
 
 /**
- * Pushup rep counter for a FRONT-facing camera (phone on the floor, facing you).
+ * Strict pushup counter for a SIDE-ON camera (phone sideways on the floor,
+ * ~1.5–2 m to your side). Only full pushups with proper form count:
  *
- * Signal: how high the shoulders are above the hands, measured in shoulder
- * widths:  s = (wristY - shoulderY) / shoulderWidth.
- * - Hands stay planted, so s falls as you lower and rises as you push up.
- * - Dividing by shoulder width cancels the camera distance, so the phone can
- *   sit anywhere from ~0.5–2 m away.
+ *  - Depth: elbows bend to ≤ 95° and straighten back past 155°, with the
+ *    shoulders genuinely dropping (not just bent arms).
+ *  - Full pushup, not knees: legs straight, knees off the floor, and the body
+ *    pivots at the toes (the knees move with you). In a knee pushup the knees
+ *    stay pinned to the floor.
+ *  - Straight body: hips stay on the shoulder–ankle line (no sag, no pike).
+ *  - Hands stay planted; the body must be horizontal (no wall pushups).
+ *  - Speed is never penalized (only a 0.2 s glitch floor).
  *
- * Setup is automatic: hold the top position still for ~1 s and that height
- * becomes your personal "arms straight" reference (T).
- *
- * A rep counts when s drops to DOWN (62% of T) and comes back to UP (88% of T).
- * Anatomically a proper rep (upper arm ~horizontal) reaches ~45–50% of T, so
- * 62% is lenient for real reps but rules out half reps. Speed is never
- * penalized; a tiny time floor only rejects physically impossible "reps".
+ * Setup is automatic: hold the top position with good form for ~1 s.
  */
 
 export type Landmark = { x: number; y: number; visibility?: number };
 
-const L_SHOULDER = 11;
-const R_SHOULDER = 12;
-const L_WRIST = 15;
-const R_WRIST = 16;
+const SIDES = {
+  left: { shoulder: 11, elbow: 13, wrist: 15, hip: 23, knee: 25, ankle: 27, heel: 29, toe: 31 },
+  right: { shoulder: 12, elbow: 14, wrist: 16, hip: 24, knee: 26, ankle: 28, heel: 30, toe: 32 },
+} as const;
+type SideName = keyof typeof SIDES;
 
-export type CounterPhase =
-  | "searching" // nobody in view yet
-  | "positioning" // someone is in view but not in a usable pushup position
-  | "calibrating" // holding the top position, measuring the reference height
-  | "ready" // calibrated, at or near the top
-  | "down"; // past the required depth, waiting for the push back up
+export type CounterPhase = "searching" | "positioning" | "calibrating" | "ready" | "down";
+export type FormIssue = "knees" | "hips-sagging" | "hips-piking" | null;
 
-export type RepRejectReason = "too-fast" | "hands-moved" | "lost-tracking";
+export type RepRejectReason =
+  | "too-fast"
+  | "hands-moved"
+  | "lost-tracking"
+  | "knees"
+  | "hips-sagging"
+  | "hips-piking";
 
 export type CounterEvent =
-  | { type: "rep"; count: number; durationMs: number; depthRatio: number }
+  | { type: "rep"; count: number; durationMs: number; bottomElbow: number }
   | { type: "rejected"; reason: RepRejectReason }
   | { type: "shallow" }
   | { type: "calibrated" };
@@ -48,108 +49,177 @@ export type CounterSnapshot = {
   depth: number;
   /** 0..1 while holding still to calibrate. */
   calibrationProgress: number;
+  /** Live form problem, for on-screen feedback. */
+  formIssue: FormIssue;
 };
 
 export const DEFAULT_CONFIG = {
-  /** Visibility needed for hands and for calibration. */
-  visibilityStrict: 0.5,
-  /** Shoulders can be partly hidden behind the head at the bottom of a rep;
-   *  MediaPipe still estimates them well, so accept lower visibility then. */
-  visibilityShoulderLenient: 0.15,
-  downRatio: 0.62,
-  upRatio: 0.88,
-  /** Dipped below this but never reached DOWN → "go lower" cue. */
-  shallowRatio: 0.82,
-  /** Time between leaving the top and getting back to it. A real full rep,
-   *  even rushed, takes well over this; only glitches are faster. */
+  visibilityMin: 0.5,
+  /** Once calibrated, hips/knees may flicker lower; accept this. */
+  visibilityLenient: 0.3,
+  footVisibilityMin: 0.3,
+
+  downAngle: 95,
+  upAngle: 155,
+  /** Bent past this but never reached downAngle → "go lower". */
+  shallowAngle: 125,
+  /** Shoulders must drop at least this fraction of their top height. */
+  minShoulderDrop: 0.15,
   minRepMs: 200,
-  calibrationMs: 900,
-  /** Allowed wobble while holding still to calibrate: std-dev relative to the
-   *  mean, and drift between the two halves of the hold. */
-  calibrationNoise: 0.06,
-  calibrationDrift: 0.05,
-  /** Shoulders must be at least this many shoulder widths above the hands to
-   *  count as "arms straight" for calibration. */
-  minTopRatio: 0.8,
-  /** Hands moving more than this (in shoulder widths) during a rep = not a pushup. */
-  maxHandDrift: 0.5,
-  /** Losing the body this long mid-rep cancels that rep. */
+
+  calibrationMs: 800,
+  calibrationAngleStd: 8,
+  calibrationHeightNoise: 0.05,
+  minTopElbow: 150,
+
+  /** Body (shoulder→ankle) must be within this many degrees of horizontal. */
+  maxBodyTilt: 40,
+  /** Median knee angle during a rep must be at least this (straight legs). */
+  minKneeAngle: 150,
+  /** Knee height above the floor at the top, in body lengths. */
+  minKneeHeight: 0.07,
+  /** Knee movement per unit of shoulder movement over a rep. Measured in
+   *  simulation: full pushups 0.15–0.38 (pivot at the toes), knee pushups
+   *  0.00–0.04 (knees pinned to the floor). */
+  minKneePivot: 0.08,
+  /** Knee offset below the shoulder–ankle line, in body lengths. Full pushup:
+   *  ~0 (straight line). Knee pushup: the knee sits well below the line. */
+  maxKneeBelowLine: 0.05,
+  /** The smoothed elbow must confirm the depth within this many degrees, so
+   *  a single noisy frame during a half rep can't count. */
+  depthConfirmMargin: 8,
+  depthConfirmMs: 150,
+  /** Hip offset from the shoulder–ankle line, in body lengths. */
+  maxSag: 0.08,
+  maxPike: 0.1,
+
+  /** Hands moving more than this (body lengths) during a rep = not a pushup. */
+  maxHandDrift: 0.15,
   lostRepMs: 1000,
-  /** A dropout up to this long that starts and ends near the required depth
-   *  is treated as having reached the bottom. */
-  hiddenBottomMaxMs: 700,
-  /** Losing the body this long requires holding the top position again. */
   lostResetMs: 3000,
-  /** Shoulder width as a fraction of frame width: framing guidance limits. */
-  minShoulderFrac: 0.1,
-  maxShoulderFrac: 0.8,
-  /** The reference height adapts to your real lockouts, within these bounds
-   *  of the calibrated value (the floor stops it ratcheting down). */
-  topFloorFrac: 0.92,
-  topCeilFrac: 1.2,
+  /** Body length ÷ frame width: framing limit. */
+  minBodyFrac: 0.3,
 };
 
 export type CounterConfig = typeof DEFAULT_CONFIG;
 
-type Measurement = {
-  shoulderY: number;
-  wristX: number;
-  wristY: number;
-  /** Shoulder width in px, or null when the shoulders aren't clearly visible. */
-  shoulderWidth: number | null;
-  handSpread: number;
-  frameWidth: number;
-};
+type Pt = { x: number; y: number };
+const sub = (a: Pt, b: Pt): Pt => ({ x: a.x - b.x, y: a.y - b.y });
+const dot = (a: Pt, b: Pt) => a.x * b.x + a.y * b.y;
+const norm = (a: Pt) => Math.hypot(a.x, a.y);
+
+function angleAt(a: Pt, b: Pt, c: Pt): number {
+  const v1 = sub(a, b);
+  const v2 = sub(c, b);
+  const d = norm(v1) * norm(v2) || 1;
+  return (Math.acos(Math.max(-1, Math.min(1, dot(v1, v2) / d))) * 180) / Math.PI;
+}
 
 function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  if (values.length === 0) return NaN;
+  const s = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
+
+const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
+const std = (xs: number[]) => {
+  const m = avg(xs);
+  return Math.sqrt(avg(xs.map((x) => (x - m) ** 2)));
+};
+
+type Pose = {
+  wrist: Pt;
+  elbowAngle: number;
+  kneeAngle: number;
+  /** Heights above the floor line, in body lengths. */
+  shoulderH: number;
+  kneeH: number;
+  /** Signed hip offset from the shoulder–ankle line: + pike, − sag. */
+  hipDev: number;
+  /** Signed knee offset from the shoulder–ankle line (− = below). */
+  kneeDev: number;
+  /** Body length as a fraction of the frame width. */
+  bodyFrac: number;
+  tilt: number;
+  /** Key points too close to the frame edge. */
+  atEdge: boolean;
+};
+
+type Smoothed = {
+  elbow: number;
+  elbowConfirm: number;
+  shoulderH: number;
+  kneeH: number;
+  hipDev: number;
+  kneeDev: number;
+  kneeAngle: number;
+};
+
+type Measured =
+  | { kind: "none" }
+  | { kind: "partial"; guidance: string }
+  | { kind: "ok"; pose: Pose };
+
+const SEARCH_MSG = "Step into view: the camera needs to see you side-on, head to feet";
 
 export class RepCounter {
   private readonly cfg: CounterConfig;
-  /** Smoothed signal, for calibration and the on-screen depth meter. */
-  private readonly sFilter = new OneEuroFilter(3.0, 1.5, 1.0);
-  /** Last two raw readings; their mean drives the rep state machine so quick
-   *  reps aren't flattened by smoothing. The wide gap between the DOWN and UP
-   *  lines absorbs the remaining jitter. */
-  private rawHistory: number[] = [];
+
+  private readonly elbowF = new OneEuroFilter(2.5, 0.05, 1);
+  /** Raw elbow angles from the last ~200 ms. Their median confirms the depth:
+   *  it ignores a single noisy frame (which could otherwise dip a half rep
+   *  below 95°) but passes a real bottom. Sized by time so low frame rates
+   *  still catch quick reps. */
+  private elbowWindow: Array<{ t: number; a: number }> = [];
+  private readonly shoulderHF = new OneEuroFilter(2, 0.5, 1);
+  private readonly kneeHF = new OneEuroFilter(2, 0.5, 1);
+  private readonly hipDevF = new OneEuroFilter(2, 0.5, 1);
+  private readonly kneeAngleF = new OneEuroFilter(2, 0.05, 1);
+  private readonly kneeDevF = new OneEuroFilter(2, 0.5, 1);
+  private rawElbow: number[] = [];
   private lastFrameAt: number | null = null;
+
+  private sideScore: Record<SideName, number> = { left: 0, right: 0 };
+  private bodyLen: number | null = null;
 
   private phase: CounterPhase = "searching";
   private count = 0;
-  private guidance = "Step into view of the camera";
+  private guidance = SEARCH_MSG;
   private depth = 0;
   private calibrationProgress = 0;
-
-  /** Smoothed shoulder width (px), updated only from clear frames. */
-  private unit: number | null = null;
+  private formIssue: FormIssue = null;
 
   // Calibration
-  private top: number | null = null;
-  private calibratedTop: number | null = null;
-  private calStart: number | null = null;
-  private calSamples: number[] = [];
+  private calibrated = false;
+  private topElbow = 170;
+  private calElbow: number[] = [];
+  private calShoulder: number[] = [];
   private calTimes: number[] = [];
 
   // Rep tracking
-  private armed = false; // must be seen at the top before a rep can start
+  private armed = false;
   private topTime = 0;
   private dipMin = Infinity;
-  private cyclePeak = 0;
-  private recentPeaks: number[] = [];
   private repStart = 0;
-  private bottom = Infinity;
-  private handAnchor: { x: number; y: number } | null = null;
+  private bottomElbow = Infinity;
+  private topShoulderH = 0;
+  private topKneeH = 0;
+  private minShoulderH = Infinity;
+  private minKneeH = Infinity;
+  private kneeAngles: number[] = [];
+  private hipDevs: number[] = [];
+  /** Smoothed (shoulder height, knee height) pairs across the rep, for the pivot fit. */
+  private heightPairs: Array<[number, number]> = [];
+  private kneeDevs: number[] = [];
+  /** Knee heights while holding the top, for a steady reference. */
+  private topKneeSamples: number[] = [];
+  private handAnchor: Pt | null = null;
   private handsMoved = false;
 
   // Tracking loss
   private lostSince: number | null = null;
   private lastSeen: number | null = null;
-  private lastS: number | null = null;
-  /** Set on the first frame back after a short dropout. */
-  private pendingGap: { gap: number; sBefore: number } | null = null;
 
   constructor(config: Partial<CounterConfig> = {}) {
     this.cfg = { ...DEFAULT_CONFIG, ...config };
@@ -162,21 +232,21 @@ export class RepCounter {
       guidance: this.guidance,
       depth: this.depth,
       calibrationProgress: this.calibrationProgress,
+      formIssue: this.formIssue,
     };
   }
 
-  /** Clear the count and require calibrating again. */
+  /** Clear the count and require the top hold again. */
   reset(): void {
     this.count = 0;
     this.resetCalibration();
     this.phase = "searching";
-    this.guidance = "Step into view of the camera";
+    this.guidance = SEARCH_MSG;
   }
 
   /**
    * Feed one frame of pose landmarks (normalized 0..1, as MediaPipe returns
-   * them) plus the video size in px and a timestamp in ms. Returns anything
-   * that happened on this frame.
+   * them) plus the video size in px and a timestamp in ms.
    */
   update(
     landmarks: Landmark[] | undefined,
@@ -187,301 +257,422 @@ export class RepCounter {
     const events: CounterEvent[] = [];
     const m = this.measure(landmarks, width, height);
 
-    if (!m) {
-      this.handleLost(timeMs, events);
+    if (m.kind !== "ok") {
+      this.handleLost(timeMs, events, m.kind === "partial" ? m.guidance : null);
       return events;
     }
 
-    // Back in view after a gap.
     if (this.lostSince !== null) {
       const gap = timeMs - this.lostSince;
       this.lostSince = null;
       if (gap > this.cfg.lostResetMs) this.resetCalibration();
-      else if (this.lastS !== null) this.pendingGap = { gap, sBefore: this.lastS };
     }
-    if (this.lastSeen !== null && timeMs - this.lastSeen > 250) {
-      this.sFilter.reset();
-      this.rawHistory = [];
-    }
+    if (this.lastSeen !== null && timeMs - this.lastSeen > 250) this.resetFilters();
     this.lastSeen = timeMs;
 
-    // Keep a smoothed shoulder width from clear frames only.
-    if (m.shoulderWidth !== null) {
-      this.unit = this.unit === null ? m.shoulderWidth : this.unit + 0.2 * (m.shoulderWidth - this.unit);
-    }
-    if (this.unit === null) {
-      this.phase = "positioning";
-      this.guidance = "Make sure both shoulders are in view";
-      return events;
-    }
+    const p = m.pose;
 
-    const rawS = (m.wristY - m.shoulderY) / this.unit;
-    const s = this.sFilter.filter(rawS, timeMs);
-    // Unsmoothed value: the gap-edge check needs it, since the filter lags a
-    // fast descent.
-    this.lastS = rawS;
-    // At low frame rates each frame is already far apart in time, so averaging
-    // would hide the bottom of a quick rep: use the raw reading there.
+    // State-machine signal: light averaging at normal frame rates, raw at low
+    // ones, so quick reps aren't flattened.
     const frameGap = this.lastFrameAt === null ? 0 : timeMs - this.lastFrameAt;
     this.lastFrameAt = timeMs;
-    this.rawHistory.push(rawS);
-    if (this.rawHistory.length > (frameGap > 55 ? 1 : 2)) this.rawHistory.shift();
-    if (this.rawHistory.length > 2) this.rawHistory.shift();
-    const sCtl = this.rawHistory.reduce((a, b) => a + b, 0) / this.rawHistory.length;
+    this.rawElbow.push(p.elbowAngle);
+    const keep = frameGap > 55 ? 1 : frameGap > 40 ? 2 : 3;
+    while (this.rawElbow.length > keep) this.rawElbow.shift();
+    const elbow = avg(this.rawElbow);
 
-    if (this.top === null) {
-      this.pendingGap = null;
-      this.calibrate(m, s, timeMs, events);
-      return events;
-    }
+    const smooth: Smoothed = {
+      elbow: this.elbowF.filter(p.elbowAngle, timeMs),
+      elbowConfirm: this.pushElbowWindow(p.elbowAngle, timeMs),
+      shoulderH: this.shoulderHF.filter(p.shoulderH, timeMs),
+      kneeH: this.kneeHF.filter(p.kneeH, timeMs),
+      hipDev: this.hipDevF.filter(p.hipDev, timeMs),
+      kneeAngle: this.kneeAngleF.filter(p.kneeAngle, timeMs),
+      kneeDev: this.kneeDevF.filter(p.kneeDev, timeMs),
+    };
 
-    this.track(m, sCtl, s, timeMs, events);
-    this.pendingGap = null;
+    this.formIssue = this.liveFormIssue(smooth);
+
+    if (!this.calibrated) this.calibrate(p, elbow, smooth, timeMs, events);
+    else this.track(p, elbow, smooth, timeMs, events);
     return events;
   }
 
   // ---------------------------------------------------------------------------
 
-  private measure(
-    landmarks: Landmark[] | undefined,
-    width: number,
-    height: number,
-  ): Measurement | null {
-    if (!landmarks) return null;
-    const ls = landmarks[L_SHOULDER];
-    const rs = landmarks[R_SHOULDER];
-    const lw = landmarks[L_WRIST];
-    const rw = landmarks[R_WRIST];
-    if (!ls || !rs || !lw || !rw) return null;
+  private measure(landmarks: Landmark[] | undefined, width: number, height: number): Measured {
+    if (!landmarks || landmarks.length < 33) return { kind: "none" };
 
-    const vis = (p: Landmark) => p.visibility ?? 1;
-    const strict = this.cfg.visibilityStrict;
-    if (vis(lw) < strict || vis(rw) < strict) return null;
+    const vis = (i: number) => landmarks[i]?.visibility ?? 1;
+    const score = (s: SideName) => {
+      const k = SIDES[s];
+      return vis(k.shoulder) + vis(k.elbow) + vis(k.wrist) + vis(k.hip) + vis(k.knee) + vis(k.ankle);
+    };
+    // Use the side facing the camera, smoothed so it doesn't flip-flop.
+    for (const s of ["left", "right"] as SideName[]) {
+      this.sideScore[s] = 0.7 * this.sideScore[s] + 0.3 * score(s);
+    }
+    const k = SIDES[this.sideScore.left >= this.sideScore.right ? "left" : "right"];
 
-    const shouldersClear = vis(ls) >= strict && vis(rs) >= strict;
-    const shoulderMin = this.top === null ? strict : this.cfg.visibilityShoulderLenient;
-    if (vis(ls) < shoulderMin || vis(rs) < shoulderMin) return null;
+    const upperMin = this.cfg.visibilityMin;
+    const lowerMin = this.calibrated ? this.cfg.visibilityLenient : this.cfg.visibilityMin;
+    if (vis(k.shoulder) < upperMin || vis(k.elbow) < upperMin || vis(k.wrist) < upperMin) {
+      return { kind: "none" };
+    }
 
-    const px = (p: Landmark) => ({ x: p.x * width, y: p.y * height });
-    const pls = px(ls);
-    const prs = px(rs);
-    const plw = px(lw);
-    const prw = px(rw);
+    const portrait = height > width;
+    const fitMsg = (what: string) =>
+      portrait
+        ? `Turn your phone sideways (landscape) so your ${what} fits`
+        : `Move the phone further away so your ${what} is in view`;
+
+    if (vis(k.hip) < lowerMin || vis(k.knee) < lowerMin) {
+      return { kind: "partial", guidance: fitMsg("whole body") };
+    }
+
+    const footMin = this.cfg.footVisibilityMin;
+    const ankleOk = vis(k.ankle) >= footMin;
+    const toeOk = vis(k.toe) >= footMin;
+    const heelOk = vis(k.heel) >= footMin;
+    if (!ankleOk && !toeOk && !heelOk) {
+      return { kind: "partial", guidance: portrait ? fitMsg("whole body") : fitMsg("feet") };
+    }
+
+    const px = (i: number): Pt => ({ x: landmarks[i].x * width, y: landmarks[i].y * height });
+    const S = px(k.shoulder);
+    const E = px(k.elbow);
+    const W = px(k.wrist);
+    const H = px(k.hip);
+    const K = px(k.knee);
+    const A = ankleOk ? px(k.ankle) : toeOk ? px(k.toe) : px(k.heel);
+    const foot = toeOk ? px(k.toe) : A;
+
+    const bodyLenRaw = norm(sub(S, A));
+    if (bodyLenRaw < 1) return { kind: "none" };
+    this.bodyLen =
+      this.bodyLen === null ? bodyLenRaw : this.bodyLen + 0.2 * (bodyLenRaw - this.bodyLen);
+    const L = this.bodyLen;
+
+    // Floor line: through the hands and the lowest of knee/ankle/toe (they're
+    // on the floor in any pushup), so a slightly tilted phone doesn't matter.
+    const lowest = [K, A, foot].reduce((lo, q) => (q.y > lo.y ? q : lo));
+    let dir = sub(lowest, W);
+    if (norm(dir) < L * 0.2) dir = { x: 1, y: 0 };
+    const dn = norm(dir);
+    let n: Pt = { x: -dir.y / dn, y: dir.x / dn };
+    if (dot(sub(S, W), n) < 0) n = { x: -n.x, y: -n.y };
+    const heightOf = (q: Pt) => dot(sub(q, W), n) / L;
+
+    // Hip offset from the shoulder–ankle line, signed (+ away from the floor).
+    const sa = sub(A, S);
+    const t = dot(sub(H, S), sa) / (dot(sa, sa) || 1);
+    const proj = { x: S.x + sa.x * t, y: S.y + sa.y * t };
+    const hipDev = dot(sub(H, proj), n) / L;
+    const tk = dot(sub(K, S), sa) / (dot(sa, sa) || 1);
+    const projK = { x: S.x + sa.x * tk, y: S.y + sa.y * tk };
+    const kneeDev = dot(sub(K, projK), n) / L;
+
+    const tilt = (Math.atan2(Math.abs(S.y - A.y), Math.abs(S.x - A.x)) * 180) / Math.PI;
+    const margin = 0.01;
+    const atEdge = [S, W, K, A, foot].some(
+      (q) =>
+        q.x < width * margin ||
+        q.x > width * (1 - margin) ||
+        q.y < height * margin ||
+        q.y > height * (1 - margin),
+    );
 
     return {
-      shoulderY: (pls.y + prs.y) / 2,
-      wristX: (plw.x + prw.x) / 2,
-      wristY: (plw.y + prw.y) / 2,
-      shoulderWidth: shouldersClear ? Math.hypot(pls.x - prs.x, pls.y - prs.y) : null,
-      handSpread: Math.hypot(plw.x - prw.x, plw.y - prw.y),
-      frameWidth: width,
+      kind: "ok",
+      pose: {
+        wrist: W,
+        elbowAngle: angleAt(S, E, W),
+        kneeAngle: angleAt(H, K, A),
+        shoulderH: heightOf(S),
+        kneeH: heightOf(K),
+        hipDev,
+        kneeDev,
+        bodyFrac: L / width,
+        tilt,
+        atEdge,
+      },
     };
   }
 
-  /** Returns a guidance message if the framing/position isn't usable, else null. */
-  private positionProblem(m: Measurement, s: number): string | null {
-    const unit = this.unit ?? 1;
-    const frac = unit / m.frameWidth;
-    if (frac < this.cfg.minShoulderFrac) return "Move the phone a little closer";
-    if (frac > this.cfg.maxShoulderFrac) return "Move the phone a little further away";
-    if (s < 0.3) return "Get into pushup position: hands on the floor, below your shoulders";
-    const spread = m.handSpread / unit;
-    if (spread < 0.6 || spread > 3.5) return "Place your hands about shoulder-width apart";
+  private pushElbowWindow(angle: number, t: number): number {
+    this.elbowWindow.push({ t, a: angle });
+    while (this.elbowWindow.length > 1 && t - this.elbowWindow[0].t > this.cfg.depthConfirmMs) {
+      this.elbowWindow.shift();
+    }
+    return median(this.elbowWindow.map((e) => e.a));
+  }
+
+  private liveFormIssue(s: Smoothed): FormIssue {
+    if (s.kneeAngle < this.cfg.minKneeAngle || s.kneeH < this.cfg.minKneeHeight * 0.6) return "knees";
+    if (s.hipDev < -this.cfg.maxSag) return "hips-sagging";
+    if (s.hipDev > this.cfg.maxPike) return "hips-piking";
     return null;
   }
 
-  private calibrate(m: Measurement, s: number, t: number, events: CounterEvent[]) {
-    const problem = this.positionProblem(m, s);
-    if (problem || s < this.cfg.minTopRatio) {
+  private formMessage(issue: FormIssue): string {
+    if (issue === "knees") return "Full pushups only: legs straight, knees off the floor";
+    if (issue === "hips-sagging") return "Lift your hips: keep your body in a straight line";
+    if (issue === "hips-piking") return "Lower your hips: keep your body in a straight line";
+    return "";
+  }
+
+  /** Framing / position problems that block calibration. */
+  private positionProblem(p: Pose, elbow: number): string | null {
+    if (p.tilt > this.cfg.maxBodyTilt) {
+      return "Film from the side with the phone sideways, and get into pushup position";
+    }
+    if (p.atEdge) return "Move the phone further away so your whole body is in view";
+    if (p.bodyFrac < this.cfg.minBodyFrac) return "Move the phone a little closer";
+    if (p.shoulderH < 0.1) return "Get into pushup position: hands on the floor";
+    if (this.formIssue) return this.formMessage(this.formIssue);
+    if (elbow < this.cfg.minTopElbow) return "Straighten your arms and hold the top position";
+    return null;
+  }
+
+  private calibrate(p: Pose, elbow: number, smooth: Smoothed, t: number, events: CounterEvent[]) {
+    const problem = this.positionProblem(p, elbow);
+    this.depth = 0;
+    if (problem) {
       this.phase = "positioning";
-      this.guidance = problem ?? "Straighten your arms and hold the top position";
-      this.calStart = null;
-      this.calSamples = [];
-      this.calTimes = [];
+      this.guidance = problem;
+      this.clearCalibrationSamples();
       this.calibrationProgress = 0;
-      this.depth = 0;
       return;
     }
 
-    // Sliding window: keep the most recent run of steady samples. Dropping the
-    // oldest samples (rather than restarting) means arriving at the top slowly
-    // doesn't keep resetting the hold.
-    this.calSamples.push(s);
+    // Sliding window of steady samples: arriving slowly doesn't reset the hold.
+    this.calElbow.push(smooth.elbow);
+    this.calShoulder.push(smooth.shoulderH);
     this.calTimes.push(t);
-    const isSteady = () => {
-      const xs = this.calSamples;
-      if (xs.length < 4) return true;
-      const avg = (a: number[]) => a.reduce((p, q) => p + q, 0) / a.length;
-      const mean = avg(xs);
-      const std = Math.sqrt(avg(xs.map((x) => (x - mean) ** 2)));
-      const half = Math.floor(xs.length / 2);
-      const drift = Math.abs(avg(xs.slice(0, half)) - avg(xs.slice(half)));
-      return std / mean <= this.cfg.calibrationNoise && drift / mean <= this.cfg.calibrationDrift;
-    };
-    while (this.calSamples.length > 1 && !isSteady()) {
-      this.calSamples.shift();
+    const steady = () =>
+      this.calElbow.length < 4 ||
+      (std(this.calElbow) <= this.cfg.calibrationAngleStd &&
+        std(this.calShoulder) / avg(this.calShoulder) <= this.cfg.calibrationHeightNoise);
+    while (this.calElbow.length > 1 && !steady()) {
+      this.calElbow.shift();
+      this.calShoulder.shift();
       this.calTimes.shift();
     }
-    this.calStart = this.calTimes[0];
 
+    const start = this.calTimes[0];
     this.phase = "calibrating";
     this.guidance = "Hold still at the top…";
-    this.calibrationProgress = Math.min(1, (t - this.calStart) / this.cfg.calibrationMs);
-    this.depth = 0;
+    this.calibrationProgress = Math.min(1, (t - start) / this.cfg.calibrationMs);
 
-    if (t - this.calStart >= this.cfg.calibrationMs) {
-      this.top = median(this.calSamples);
-      this.calTimes = [];
-      this.calibratedTop = this.top;
-      this.recentPeaks = [];
-      this.calStart = null;
-      this.calSamples = [];
-      this.calibrationProgress = 1;
-      this.armAtTop(m, s, t);
+    if (t - start >= this.cfg.calibrationMs) {
+      this.topElbow = Math.max(this.cfg.upAngle + 5, median(this.calElbow));
+      this.calibrated = true;
+      this.clearCalibrationSamples();
       this.phase = "ready";
-      this.guidance = "Go! Lower until the bar fills, then push up";
+      this.guidance = "Go! Elbows to 90°, body straight";
+      this.armAtTop(p, smooth, t, true);
       events.push({ type: "calibrated" });
     }
   }
 
-  private armAtTop(m: Measurement, s: number, t: number) {
-    this.armed = true;
-    this.topTime = t;
-    this.dipMin = s;
-    this.cyclePeak = s;
-    this.handAnchor = { x: m.wristX, y: m.wristY };
+  private clearCalibrationSamples() {
+    this.calElbow = [];
+    this.calShoulder = [];
+    this.calTimes = [];
   }
 
-  private track(
-    m: Measurement,
-    s: number,
-    smooth: number,
-    t: number,
-    events: CounterEvent[],
-  ) {
-    const T = this.top as number;
-    const downT = T * this.cfg.downRatio;
-    const upT = T * this.cfg.upRatio;
-    this.depth = Math.max(0, (T - smooth) / (T - downT));
+  /**
+   * Called on every frame at the top. `fresh` marks the first frame of a new
+   * top hold (after calibration or a finished rep), which restarts the
+   * top-of-rep reference samples.
+   */
+  private armAtTop(p: Pose, smooth: Smoothed, t: number, fresh = false) {
+    if (fresh || !this.armed) this.topKneeSamples = [];
+    this.armed = true;
+    this.topTime = t;
+    this.dipMin = smooth.elbow;
+    this.handAnchor = p.wrist;
+    this.topShoulderH = smooth.shoulderH;
+    this.topKneeSamples.push(smooth.kneeH);
+    if (this.topKneeSamples.length > 8) this.topKneeSamples.shift();
+    this.topKneeH = median(this.topKneeSamples);
+    this.minShoulderH = smooth.shoulderH;
+    this.minKneeH = smooth.kneeH;
+    this.kneeAngles = [];
+    this.hipDevs = [];
+    this.kneeDevs = [];
+    this.heightPairs = [[smooth.shoulderH, smooth.kneeH]];
+    this.handsMoved = false;
+  }
+
+  private accumulate(p: Pose, smooth: Smoothed) {
+    this.minShoulderH = Math.min(this.minShoulderH, smooth.shoulderH);
+    this.minKneeH = Math.min(this.minKneeH, smooth.kneeH);
+    this.kneeAngles.push(smooth.kneeAngle);
+    this.hipDevs.push(smooth.hipDev);
+    this.kneeDevs.push(smooth.kneeDev);
+    this.heightPairs.push([smooth.shoulderH, smooth.kneeH]);
+    if (this.handAnchor && this.bodyLen) {
+      const drift = norm(sub(p.wrist, this.handAnchor)) / this.bodyLen;
+      if (drift > this.cfg.maxHandDrift) this.handsMoved = true;
+    }
+  }
+
+  private track(p: Pose, elbow: number, smooth: Smoothed, t: number, events: CounterEvent[]) {
+    const { downAngle, upAngle } = this.cfg;
+    this.depth = Math.max(0, (this.topElbow - smooth.elbow) / (this.topElbow - downAngle));
 
     if (this.phase === "down") {
-      this.bottom = Math.min(this.bottom, s);
-      if (this.handAnchor && this.unit) {
-        const drift =
-          Math.hypot(m.wristX - this.handAnchor.x, m.wristY - this.handAnchor.y) / this.unit;
-        if (drift > this.cfg.maxHandDrift) this.handsMoved = true;
-      }
-
-      if (s >= upT) {
-        const durationMs = t - this.repStart;
-        if (this.handsMoved) {
-          events.push({ type: "rejected", reason: "hands-moved" });
-          this.guidance = "Keep your hands planted on the floor";
-        } else if (durationMs < this.cfg.minRepMs) {
-          events.push({ type: "rejected", reason: "too-fast" });
-        } else {
-          this.count += 1;
-          events.push({
-            type: "rep",
-            count: this.count,
-            durationMs,
-            depthRatio: this.bottom / T,
-          });
-          this.guidance = "Nice! Keep going";
-        }
+      this.bottomElbow = Math.min(this.bottomElbow, elbow);
+      this.accumulate(p, smooth);
+      if (elbow >= upAngle) {
+        this.heightPairs.push([smooth.shoulderH, smooth.kneeH]);
+        this.finishRep(t, events);
         this.phase = "ready";
-        this.armAtTop(m, s, t);
+        this.armAtTop(p, smooth, t, true);
       } else {
-        this.guidance = "Push up!";
+        this.guidance = this.formIssue ? this.formMessage(this.formIssue) : "Push up!";
       }
       return;
     }
 
-    // phase "ready" (or coming back from positioning/searching)
     this.phase = "ready";
 
     if (!this.armed) {
       this.guidance = "Push back up to the top to continue";
-      if (s >= upT) this.armAtTop(m, s, t);
+      if (elbow >= upAngle) this.armAtTop(p, smooth, t, true);
       return;
     }
 
-    // A short dropout that hid the bottom of the rep (e.g. the head blocking
-    // the camera): if we lost the body and got it back both times already close
-    // to the required depth, the bottom was almost certainly reached.
-    const g = this.pendingGap;
-    const nearDepth = T * (this.cfg.downRatio + 0.08);
-    const hiddenBottom =
-      g !== null &&
-      g.gap <= this.cfg.hiddenBottomMaxMs &&
-      g.sBefore <= nearDepth &&
-      (this.lastS ?? s) <= nearDepth;
+    if (elbow >= upAngle) {
+      // Back at the top: a dip that never reached depth gets a "go lower" cue.
+      if (this.dipMin <= this.cfg.shallowAngle) {
+        events.push({ type: "shallow" });
+        this.guidance = "Go lower: elbows to 90°";
+      } else if (this.formIssue) {
+        this.guidance = this.formMessage(this.formIssue);
+      }
+      this.armAtTop(p, smooth, t);
+      return;
+    }
 
-    if (s <= downT || hiddenBottom) {
-      // Past the required depth: this is a rep in progress.
-      this.recordPeak(this.cyclePeak);
+    this.dipMin = Math.min(this.dipMin, elbow);
+    this.accumulate(p, smooth);
+
+    const dropped = smooth.shoulderH <= this.topShoulderH * (1 - this.cfg.minShoulderDrop);
+    const confirmed = smooth.elbowConfirm <= downAngle + this.cfg.depthConfirmMargin;
+    if (elbow <= downAngle && dropped && confirmed) {
       this.phase = "down";
       this.repStart = this.topTime;
-      this.bottom = Math.min(s, g?.sBefore ?? s);
-      this.handsMoved = false;
+      this.bottomElbow = elbow;
       this.guidance = "Push up!";
-    } else if (s >= upT) {
-      if (this.dipMin <= T * this.cfg.shallowRatio) {
-        events.push({ type: "shallow" });
-        this.guidance = "Go lower — the bar needs to fill";
-      }
-      this.dipMin = s;
-      this.topTime = t;
-      this.cyclePeak = Math.max(this.cyclePeak, s);
-      this.handAnchor = { x: m.wristX, y: m.wristY };
-    } else {
-      this.dipMin = Math.min(this.dipMin, s);
     }
   }
 
-  /** Adapt the reference height to real lockouts, within bounds. */
-  private recordPeak(peak: number) {
-    if (this.calibratedTop === null || !Number.isFinite(peak) || peak <= 0) return;
-    this.recentPeaks.push(peak);
-    if (this.recentPeaks.length > 3) this.recentPeaks.shift();
-    const adapted = median([this.calibratedTop, ...this.recentPeaks]);
-    this.top = Math.min(
-      this.calibratedTop * this.cfg.topCeilFrac,
-      Math.max(this.calibratedTop * this.cfg.topFloorFrac, adapted),
-    );
+  private finishRep(t: number, events: CounterEvent[]) {
+    const cfg = this.cfg;
+    const durationMs = t - this.repStart;
+    const kneeAngle = median(this.kneeAngles);
+    const hipDev = median(this.hipDevs);
+    const pivot = this.kneePivot();
+
+    let reason: RepRejectReason | null = null;
+    if (this.handsMoved) reason = "hands-moved";
+    else if (durationMs < cfg.minRepMs) reason = "too-fast";
+    else if (this.looksLikeKneePushup(kneeAngle, pivot)) reason = "knees"; else if (hipDev < -cfg.maxSag) reason = "hips-sagging";
+    else if (hipDev > cfg.maxPike) reason = "hips-piking";
+
+    if (reason) {
+      events.push({ type: "rejected", reason });
+      if (reason === "hands-moved") this.guidance = "Keep your hands planted on the floor";
+      else if (reason === "too-fast") this.guidance = "Keep going";
+      else this.guidance = this.formMessage(reason);
+      return;
+    }
+
+    this.count += 1;
+    events.push({ type: "rep", count: this.count, durationMs, bottomElbow: this.bottomElbow });
+    this.guidance = "Nice! Keep going";
   }
 
-  private handleLost(t: number, events: CounterEvent[]) {
+  /**
+   * Knee pushup if the knee is clearly bent, or if at least two of three
+   * independent cues agree: knee close to the floor at the top, knees not
+   * moving with the body (pivot), knee well below the shoulder–ankle line.
+   * Requiring two stops one noisy cue from rejecting a real pushup.
+   */
+  private looksLikeKneePushup(kneeAngle: number, pivot: number): boolean {
+    const cfg = this.cfg;
+    if (kneeAngle < cfg.minKneeAngle) return true;
+    const votes =
+      Number(this.topKneeH < cfg.minKneeHeight) +
+      Number(pivot < cfg.minKneePivot) +
+      Number(median(this.kneeDevs) < -cfg.maxKneeBelowLine);
+    return votes >= 2;
+  }
+
+  /**
+   * How much the knees move per unit of shoulder movement across the rep
+   * (least-squares slope). Full pushup ≈ 0.3: the body pivots at the toes, so
+   * the knees travel with you. Knee pushup ≈ 0: the knees stay on the floor.
+   * Fitting all frames is robust to noise and smoothing lag.
+   */
+  private kneePivot(): number {
+    const pts = this.heightPairs;
+    if (pts.length < 3) return 0;
+    const mx = avg(pts.map((q) => q[0]));
+    const my = avg(pts.map((q) => q[1]));
+    let cov = 0;
+    let varX = 0;
+    for (const [x, y] of pts) {
+      cov += (x - mx) * (y - my);
+      varX += (x - mx) ** 2;
+    }
+    if (varX / pts.length < 1e-4) return 0; // shoulders barely moved
+    return cov / varX;
+  }
+
+  private handleLost(t: number, events: CounterEvent[], guidance: string | null) {
     if (this.lostSince === null) this.lostSince = t;
     const gap = t - this.lostSince;
 
     if (this.phase === "down" && gap > this.cfg.lostRepMs) {
       events.push({ type: "rejected", reason: "lost-tracking" });
       this.phase = "ready";
-      this.armed = false; // must return to the top before the next rep
+      this.armed = false;
     }
-    if (gap > this.cfg.lostResetMs && this.top !== null) this.resetCalibration();
+    if (gap > this.cfg.lostResetMs && this.calibrated) this.resetCalibration();
 
-    if (this.top === null) {
-      this.phase = "searching";
-      this.guidance = "Make sure your head, shoulders and hands are in view";
+    if (!this.calibrated) {
+      this.phase = guidance ? "positioning" : "searching";
+      this.guidance = guidance ?? SEARCH_MSG;
       this.calibrationProgress = 0;
+      this.clearCalibrationSamples();
     } else if (this.phase !== "down") {
-      this.guidance = "Lost you — keep your shoulders and hands in view";
+      this.guidance = guidance ?? "Lost you: keep your whole body in view";
     }
   }
 
+  private resetFilters() {
+    this.elbowF.reset();
+    this.elbowWindow = [];
+    this.shoulderHF.reset();
+    this.kneeHF.reset();
+    this.hipDevF.reset();
+    this.kneeAngleF.reset();
+    this.kneeDevF.reset();
+    this.rawElbow = [];
+  }
+
   private resetCalibration() {
-    this.top = null;
-    this.calibratedTop = null;
-    this.calStart = null;
-    this.calSamples = [];
-    this.calTimes = [];
+    this.calibrated = false;
+    this.topKneeSamples = [];
+    this.clearCalibrationSamples();
     this.calibrationProgress = 0;
-    this.recentPeaks = [];
     this.armed = false;
     this.depth = 0;
-    this.sFilter.reset();
+    this.formIssue = null;
+    this.resetFilters();
     if (this.phase === "down" || this.phase === "ready") this.phase = "positioning";
   }
 }

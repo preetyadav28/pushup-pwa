@@ -11,6 +11,7 @@ import {
   type CounterEvent,
   type CounterPhase,
   type CounterSnapshot,
+  type FormIssue,
 } from "@/lib/repCounter";
 import { sounds, unlockAudio } from "@/lib/sound";
 
@@ -20,13 +21,14 @@ type Toast = { id: number; text: string; tone: "ok" | "warn" };
 
 const COLOR_OK = "#3ddc84";
 const COLOR_LINE = "rgba(61, 220, 132, 0.85)";
-const COLOR_WEAK = "rgba(255, 255, 255, 0.35)";
+const COLOR_BAD = "rgba(255, 140, 50, 0.95)";
 
 function drawSkeleton(
   ctx: CanvasRenderingContext2D,
   landmarks: NormalizedLandmark[] | undefined,
   width: number,
   height: number,
+  formIssue: FormIssue,
 ) {
   ctx.clearRect(0, 0, width, height);
   if (!landmarks) return;
@@ -36,37 +38,26 @@ function drawSkeleton(
 
   ctx.lineCap = "round";
   ctx.lineWidth = 5 * scale;
-  ctx.strokeStyle = COLOR_LINE;
-  for (const [a, b] of CONNECTIONS) {
-    const la = landmarks[a];
-    const lb = landmarks[b];
+  for (const seg of CONNECTIONS) {
+    const la = landmarks[seg.a];
+    const lb = landmarks[seg.b];
     if (!isVisible(la) || !isVisible(lb)) continue;
     const [ax, ay] = px(la);
     const [bx, by] = px(lb);
+    ctx.strokeStyle = seg.group === "body" && formIssue ? COLOR_BAD : COLOR_LINE;
     ctx.beginPath();
     ctx.moveTo(ax, ay);
     ctx.lineTo(bx, by);
     ctx.stroke();
   }
 
-  const head = landmarks[POINTS.head];
-  const ls = landmarks[POINTS.leftShoulder];
-  const rs = landmarks[POINTS.rightShoulder];
-  if (isVisible(head) && isVisible(ls) && isVisible(rs)) {
-    const [hx, hy] = px(head);
-    ctx.beginPath();
-    ctx.moveTo(hx, hy);
-    ctx.lineTo(((ls.x + rs.x) / 2) * width, ((ls.y + rs.y) / 2) * height);
-    ctx.stroke();
-  }
-
   for (const i of POINT_INDICES) {
     const lm = landmarks[i];
-    if (!lm) continue;
+    if (!isVisible(lm)) continue;
     const [x, y] = px(lm);
     ctx.beginPath();
-    ctx.arc(x, y, (i === POINTS.head ? 9 : 7) * scale, 0, Math.PI * 2);
-    ctx.fillStyle = isVisible(lm) ? COLOR_OK : COLOR_WEAK;
+    ctx.arc(x, y, (i === POINTS.head ? 8 : 6) * scale, 0, Math.PI * 2);
+    ctx.fillStyle = COLOR_OK;
     ctx.fill();
     ctx.lineWidth = 2 * scale;
     ctx.strokeStyle = "#0b0f14";
@@ -88,6 +79,9 @@ function formatDuration(ms: number): string {
 }
 
 const REJECT_TEXT: Record<string, string> = {
+  knees: "Not counted: full pushups only, knees off the floor",
+  "hips-sagging": "Not counted: hips sagged, keep your body straight",
+  "hips-piking": "Not counted: hips too high, keep your body straight",
   "hands-moved": "Not counted: keep your hands planted",
   "too-fast": "Not counted: that was a glitch",
   "lost-tracking": "Not counted: lost sight of you mid-rep",
@@ -171,7 +165,7 @@ export default function CameraTracker() {
           showToast("Counting! Go", "ok");
         } else if (ev.type === "shallow") {
           if (soundOnRef.current) sounds.miss();
-          showToast("Go lower — fill the bar", "warn");
+          showToast("Go lower: elbows to 90°", "warn");
         } else if (ev.type === "rejected") {
           if (soundOnRef.current) sounds.miss();
           showToast(REJECT_TEXT[ev.reason] ?? "Not counted", "warn");
@@ -220,10 +214,9 @@ export default function CameraTracker() {
         return;
       }
 
-      drawSkeleton(ctx, landmarks, canvas.width, canvas.height);
-
       const counter = counterRef.current;
       const events = counter.update(landmarks, video.videoWidth, video.videoHeight, now);
+      drawSkeleton(ctx, landmarks, canvas.width, canvas.height, counter.snapshot.formIssue);
       frames += 1;
 
       if (events.length > 0) handleEvents(events, now);
@@ -311,11 +304,14 @@ export default function CameraTracker() {
         <h2>Quick setup</h2>
         <ol className="tracker-intro__steps">
           <li>
-            Lean your phone against something on the floor, about an arm&apos;s length in front
-            of where your hands go, screen facing you.
+            Turn your phone sideways and lean it on the floor about 1.5–2 m to your side, screen
+            facing you, so it sees you side-on from head to feet.
           </li>
           <li>Tap Start, get into the top of a pushup and hold still for a second.</li>
-          <li>Go! Every full rep beeps. The bar on the side shows how low to go.</li>
+          <li>
+            Go! Only full pushups count: elbows to 90°, body straight, knees off the floor. Each
+            one beeps.
+          </li>
         </ol>
         <button type="button" className="btn btn--primary" onClick={start}>
           Start
