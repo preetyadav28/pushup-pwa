@@ -60,8 +60,8 @@ type Props = {
 /** Sticky feedback: stays until a new message replaces it or a rep counts. */
 type Feedback = { id: number; text: string; tone: "good" | "bad" | "info" };
 
-const COLOR_OK = "#3ddc84";
-const COLOR_LINE = "rgba(61, 220, 132, 0.85)";
+const COLOR_OK = "#4ade80";
+const COLOR_LINE = "rgba(74, 222, 128, 0.85)";
 const COLOR_BAD = "rgba(255, 140, 50, 0.95)";
 
 function drawSkeleton(
@@ -101,7 +101,7 @@ function drawSkeleton(
     ctx.fillStyle = COLOR_OK;
     ctx.fill();
     ctx.lineWidth = 2 * scale;
-    ctx.strokeStyle = "#0b0f14";
+    ctx.strokeStyle = "#120d0b";
     ctx.stroke();
   }
 }
