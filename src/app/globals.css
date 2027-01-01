@@ -126,17 +126,10 @@ button {
 }
 
 .signin__mark {
-  width: 76px;
-  height: 76px;
-  border-radius: 22px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  display: grid;
-  place-items: center;
-  font-size: 30px;
-  font-weight: 800;
-  color: var(--accent);
-  letter-spacing: -2px;
+  width: 88px;
+  height: 88px;
+  border-radius: 20px;
+  box-shadow: 0 0 0 1px var(--border);
 }
 
 .signin__title {

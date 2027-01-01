@@ -3,7 +3,7 @@
 //    (page loads are network-first, so a new deployment is always picked up)
 //  - keeps the app-icon badge right for the new day, and sends the optional
 //    evening reminder, when the browser wakes it (Periodic Background Sync)
-const CACHE = "pushup-pages-v1";
+const CACHE = "pushup-pages-v2";
 const STATE_CACHE = "pushup-state";
 const STATE_URL = "/__home-state";
 const KEEP = [CACHE, STATE_CACHE];

@@ -43,10 +43,8 @@ export default function SignInScreen() {
   return (
     <main className="screen signin">
       <div className="signin__hero">
-        <div className="signin__mark" aria-hidden="true">
-          {/* Placeholder mark — real logo comes later. */}
-          <span>↑↓</span>
-        </div>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="signin__mark" src="/icons/logo.svg" alt="" width={88} height={88} />
         <h1 className="signin__title">Pushup Tracker</h1>
         <p className="signin__tagline">
           Your camera counts the reps. No manual logging, no fake numbers.
