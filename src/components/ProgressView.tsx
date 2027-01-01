@@ -50,7 +50,9 @@ export default function ProgressView({ uid }: { uid: string }) {
     () => (profile ? missedDays(days, profile.startDate ?? null, today.date).length : null),
     [days, profile, today.date],
   );
-  const weeks = useMemo(() => yearGrid(days, year, today.date), [days, year, today.date]);
+  // Until the profile arrives, don't mark anything missed.
+  const startDate = profile ? profile.startDate ?? null : today.date;
+  const weeks = useMemo(() => yearGrid(days, year, today.date, startDate), [days, year, today.date, startDate]);
 
   return (
     <>

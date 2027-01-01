@@ -1286,6 +1286,10 @@ a.btn {
   background: #0aac23;
 }
 
+.cal__cell--missed {
+  background: #f04f4f;
+}
+
 .cal__cell--partial {
   background: linear-gradient(to top, #fbb315 50%, var(--surface-2) 50%);
 }
