@@ -10,8 +10,10 @@ import { parseKey, type YearCell } from "@/lib/stats";
  */
 const STATUS_TEXT: Record<string, string> = {
   done: "complete",
+  partial: "partly done · missed",
   missed: "missed",
-  partial: "in progress",
+  today: "today, not started",
+  "today-partial": "today, in progress",
   none: "not counted",
   future: "upcoming",
 };
@@ -84,9 +86,7 @@ export default function YearCalendar({ weeks, today }: { weeks: YearCell[][]; to
 
       <p className="cal__caption" role="status">
         {selected && selected.date
-          ? `${longDate(selected.date)}: ${selected.reps} of ${selected.target} · ${
-              selected.date === today && selected.status !== "done" ? "today, in progress" : STATUS_TEXT[selected.status]
-            }`
+          ? `${longDate(selected.date)}: ${selected.reps} of ${selected.target} · ${STATUS_TEXT[selected.status]}`
           : "Tap a day to see its pushups."}
       </p>
 
@@ -95,10 +95,13 @@ export default function YearCalendar({ weeks, today }: { weeks: YearCell[][]; to
           <i className="cal__cell cal__cell--done" /> Done
         </span>
         <span>
+          <i className="cal__cell cal__cell--partial" /> Partly done
+        </span>
+        <span>
           <i className="cal__cell cal__cell--missed" /> Missed
         </span>
         <span>
-          <i className="cal__cell cal__cell--partial" /> Today
+          <i className="cal__cell cal__cell--today" /> Today
         </span>
         <span>
           <i className="cal__cell cal__cell--future" /> Upcoming

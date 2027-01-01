@@ -89,8 +89,8 @@ test("year grid: 1 Jan 2027 (a Friday) sits on the Friday row; statuses are righ
   assert.equal(first.filter((c) => c.status === "pad").length, 4); // Mon–Thu padding
   assert.equal(first[4].date, "2027-01-01");
   assert.equal(first[4].status, "done");
-  assert.equal(first[5].status, "missed"); // 2 Jan: 1 of 2, day is over
-  assert.equal(first[6].status, "none"); // 3 Jan = today, nothing yet
+  assert.equal(first[5].status, "partial"); // 2 Jan: 1 of 2, day is over (counts as missed)
+  assert.equal(first[6].status, "today"); // 3 Jan = today, nothing yet
   assert.equal(weeks[1][0].status, "future"); // 4 Jan
   const dated = weeks.flat().filter((c) => c.date);
   assert.equal(dated.length, 365);
@@ -114,10 +114,10 @@ test("missed days: only this year, and not before joining", () => {
 
 test("year grid: red only for days that count as missed", () => {
   const d = (date: string, reps: number) => ({ date, dayOfYear: 0, target: 0, reps, verifiedReps: reps, sets: 1 });
-  // Joined 3 Jan; today is 6 Jan with 2 of 6 done.
-  const cells = yearGrid([d("2027-01-04", 4), d("2027-01-05", 1), d("2027-01-06", 2)], 2027, "2027-01-06", "2027-01-03")
+  // Joined 3 Jan; today is 7 Jan with 3 of 7 done.
+  const cells = yearGrid([d("2027-01-04", 4), d("2027-01-05", 1), d("2027-01-07", 3)], 2027, "2027-01-07", "2027-01-03")
     .flat()
-    .filter((c) => c.date && c.date <= "2027-01-07");
+    .filter((c) => c.date && c.date <= "2027-01-08");
   assert.deepEqual(
     cells.map((c) => [c.date, c.status]),
     [
@@ -125,9 +125,10 @@ test("year grid: red only for days that count as missed", () => {
       ["2027-01-02", "none"],
       ["2027-01-03", "none"], // joining day is free
       ["2027-01-04", "done"],
-      ["2027-01-05", "missed"], // 1 of 5
-      ["2027-01-06", "partial"], // today, in progress
-      ["2027-01-07", "future"],
+      ["2027-01-05", "partial"], // 1 of 5: partly done, still missed
+      ["2027-01-06", "missed"], // nothing
+      ["2027-01-07", "today-partial"], // today, 3 of 7 so far
+      ["2027-01-08", "future"],
     ],
   );
 });

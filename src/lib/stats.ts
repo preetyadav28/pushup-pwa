@@ -112,16 +112,17 @@ export function lastNDays(days: DaySummary[], today: string, n: number): ChartDa
   return out;
 }
 
-export type CellStatus = "done" | "missed" | "partial" | "none" | "future" | "pad";
+export type CellStatus = "done" | "missed" | "partial" | "today" | "today-partial" | "none" | "future" | "pad";
 export type YearCell = { date: string | null; status: CellStatus; reps: number; target: number };
 
 /**
  * A year as a calendar grid: columns are weeks (Mon→Sun rows), padded at the
  * start so 1 January sits on its weekday.
- *   done     target reached
- *   missed   a finished day that counts and fell short (same rule as missedDays)
- *   partial  today, started but not finished yet
- *   none     today with nothing yet, or a day that doesn't count (before joining)
+ *   done           target reached
+ *   partial        a finished day that counts, with some reps but short (still a missed day)
+ *   missed         a finished day that counts, with no reps
+ *   today          today, nothing yet; today-partial: started, not finished
+ *   none           a day that doesn't count (before joining, or the joining day)
  */
 export function yearGrid(
   days: DaySummary[],
@@ -145,8 +146,8 @@ export function yearGrid(
     let status: CellStatus;
     if (date > today) status = "future";
     else if (reps >= target) status = "done";
-    else if (missed.has(date)) status = "missed";
-    else if (date === today && reps > 0) status = "partial";
+    else if (date === today) status = reps > 0 ? "today-partial" : "today";
+    else if (missed.has(date)) status = reps > 0 ? "partial" : "missed";
     else status = "none";
     cells.push({ date, status, reps, target });
   }
