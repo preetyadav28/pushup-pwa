@@ -1,15 +1,71 @@
 rules_version = '2';
 
-// Starter security rules for Phase 1.
-// - Any signed-in user can READ profiles (needed later for friend leaderboards).
-// - A user can only WRITE their own profile document.
-// We will tighten and extend these as sessions, groups, and leaderboards arrive.
+// Pushup Tracker security rules.
+//
+// Sets are counted on the phone, so these rules are the server-side check
+// that a modified app can't write impossible data:
+//   - only you can write or read your own sets
+//   - every field must be present and of the right type; no extra fields
+//   - the date must be within 2 days of the server's clock (no backdating)
+//   - reps must fit the duration (≥ 250 ms per rep) and be ≤ 1000 per set
+//   - one rep detail per rep, and attempts.counted must equal reps
+//   - challenge sets must use the day-of-year as the target
+//   - createdAt must be the server's own timestamp
+//   - saved sets can't be edited (delete is allowed)
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function dateNearNow(d) {
+      let parts = d.split('-');
+      let day = timestamp.date(int(parts[0]), int(parts[1]), int(parts[2]));
+      return day > request.time - duration.value(2, 'd')
+          && day < request.time + duration.value(2, 'd');
+    }
+
+    function validSet(s, uid) {
+      let fields = ['uid', 'mode', 'date', 'dayOfYear', 'target', 'reps', 'durationMs',
+                    'startedAt', 'repDetails', 'attempts', 'flags', 'verified',
+                    'appVersion', 'createdAt'];
+      return s.keys().hasOnly(fields) && s.keys().hasAll(fields)
+          && s.uid == uid
+          && s.mode in ['challenge', 'free']
+          && s.date is string && s.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && dateNearNow(s.date)
+          && s.dayOfYear is int && s.dayOfYear >= 1 && s.dayOfYear <= 366
+          && s.target is int && s.target >= 0 && s.target <= 366
+          && (s.mode != 'challenge' || s.target == s.dayOfYear)
+          && s.reps is int && s.reps >= 1 && s.reps <= 1000
+          && s.durationMs is int && s.durationMs >= s.reps * 250 && s.durationMs <= 14400000
+          && s.startedAt is int
+          && s.repDetails is list && s.repDetails.size() == s.reps
+          && s.attempts is map && s.attempts.counted == s.reps
+          && s.flags is map
+          && s.verified is bool
+          && s.appVersion is string && s.appVersion.size() <= 20
+          && s.createdAt == request.time;
+    }
+
     match /users/{userId} {
-      allow read: if request.auth != null;
-      allow create, update: if request.auth != null && request.auth.uid == userId;
+      // Profiles are readable by signed-in users (names/photos for friends).
+      allow read: if signedIn();
+      allow create, update: if isOwner(userId);
       allow delete: if false;
+
+      match /sets/{setId} {
+        // Private for now; friend groups will be granted read in Phase 7.
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && validSet(request.resource.data, userId);
+        allow update: if false;
+        allow delete: if isOwner(userId);
+      }
     }
   }
 }

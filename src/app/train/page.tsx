@@ -1,33 +1,47 @@
 "use client";
 
-import { useEffect } from "react";
+import { Suspense, useEffect, useRef } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
-import CameraTracker from "@/components/CameraTracker";
+import CameraTracker, { type ChallengeInfo } from "@/components/CameraTracker";
 import Spinner from "@/components/Spinner";
+import { useTodaySets } from "@/hooks/useTodaySets";
+import type { SetMode } from "@/lib/sets";
 
-export default function TrainPage() {
+function Loading() {
+  return (
+    <main className="screen screen--center">
+      <Spinner />
+    </main>
+  );
+}
+
+function TrainScreen() {
   const { user, loading } = useAuth();
   const router = useRouter();
+  const params = useSearchParams();
+  const mode: SetMode = params.get("mode") === "free" ? "free" : "challenge";
+  const { today, totalReps } = useTodaySets(user?.uid);
+
+  // Pin the date for this visit, so a set that runs past midnight still
+  // counts toward the day it started on.
+  const challengeRef = useRef<ChallengeInfo | null>(null);
+  if (challengeRef.current === null) {
+    challengeRef.current = { date: today.date, dayOfYear: today.dayOfYear, target: today.target };
+  }
 
   // Signed-out users go back to the sign-in screen.
   useEffect(() => {
     if (!loading && !user) router.replace("/");
   }, [loading, user, router]);
 
-  if (loading || !user) {
-    return (
-      <main className="screen screen--center">
-        <Spinner />
-      </main>
-    );
-  }
+  if (loading || !user) return <Loading />;
 
   return (
     <main className="screen train">
       <header className="train__header">
-        <Link href="/" className="train__back" aria-label="Back to profile">
+        <Link href="/" className="train__back" aria-label="Back to home">
           <svg
             width="20"
             height="20"
@@ -42,10 +56,18 @@ export default function TrainPage() {
             <path d="M15 18l-6-6 6-6" />
           </svg>
         </Link>
-        <h1 className="train__title">Pushups</h1>
+        <h1 className="train__title">{mode === "challenge" ? "Daily challenge" : "Free train"}</h1>
         <span className="train__spacer" aria-hidden="true" />
       </header>
-      <CameraTracker />
+      <CameraTracker mode={mode} challenge={challengeRef.current} todayReps={totalReps} />
     </main>
+  );
+}
+
+export default function TrainPage() {
+  return (
+    <Suspense fallback={<Loading />}>
+      <TrainScreen />
+    </Suspense>
   );
 }

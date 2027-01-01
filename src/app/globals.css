@@ -850,3 +850,186 @@ a.btn {
   font-size: 12.5px;
   color: var(--text-dim);
 }
+
+/* ---------- Home: challenge card, sets ---------- */
+.profile__hello {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 14px;
+}
+
+.challenge {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.challenge--done {
+  border-color: rgba(61, 220, 132, 0.5);
+}
+
+.challenge__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.challenge__label {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  font-weight: 700;
+}
+
+.challenge__target {
+  margin: 4px 0 0;
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.5px;
+}
+
+.challenge__count {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1;
+}
+
+.challenge__count span {
+  font-size: 34px;
+  font-weight: 800;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.challenge__count small {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.challenge__status {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-dim);
+}
+
+.progress {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.progress__fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+
+.setlist {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.setlist__item {
+  display: grid;
+  grid-template-columns: 44px 1fr auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.setlist__reps {
+  font-size: 20px;
+  font-weight: 800;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.setlist__meta {
+  font-size: 14px;
+  color: var(--text-dim);
+}
+
+.setlist__badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-dim);
+}
+
+.setlist__badge--ok {
+  background: rgba(61, 220, 132, 0.15);
+  color: var(--accent);
+}
+
+/* ---------- Workout: challenge chip, mode line, save box ---------- */
+.tracker__goal {
+  position: absolute;
+  left: 50%;
+  top: calc(22% + 118px);
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(11, 15, 20, 0.72);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+@media (orientation: landscape) and (max-height: 600px) {
+  .tracker__goal {
+    top: calc(14% + 84px);
+  }
+}
+
+.tracker-intro__mode {
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.savebox {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: center;
+}
+
+.savebox__status {
+  margin: 0;
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.savebox__status--synced,
+.savebox__status--queued {
+  color: var(--accent);
+}
+
+.savebox__status--error {
+  color: var(--danger);
+}
+
+.savebox__verify,
+.savebox__challenge {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-dim);
+}

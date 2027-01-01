@@ -262,12 +262,33 @@ export class RepCounter {
   private risePeak: number | null = null;
   private attemptLog: Attempt[] = [];
 
+  /** Physical phone orientation from the motion sensor, or null if unknown. */
+  private deviceOrientation: "portrait" | "landscape" | null = null;
+  /** Frames since setup, and how many of those lost the body. */
+  private statFrames = 0;
+  private statLost = 0;
+
   // Tracking loss
   private lostSince: number | null = null;
   private lastSeen: number | null = null;
 
   constructor(config: Partial<CounterConfig> = {}) {
     this.cfg = { ...DEFAULT_CONFIG, ...config };
+  }
+
+  /**
+   * Tell the counter which way the phone is physically held (from the motion
+   * sensor). With the screen rotation locked, a sideways phone delivers a
+   * rotated image where a floor pushup looks upright; knowing the phone is
+   * physically upright lets us reject real wall pushups in that case.
+   */
+  setDeviceOrientation(o: "portrait" | "landscape" | null): void {
+    this.deviceOrientation = o;
+  }
+
+  /** Tracking quality since setup, for verification. */
+  get trackingStats(): { frames: number; lost: number } {
+    return { frames: this.statFrames, lost: this.statLost };
   }
 
   /** Your calibrated straight-arm elbow reading, or null before setup. */
@@ -291,7 +312,8 @@ export class RepCounter {
       lowestElbow: Math.round(a.lowestElbow),
       highestElbow: a.highestElbow === undefined ? undefined : Math.round(a.highestElbow),
     });
-    if (this.attemptLog.length > 200) this.attemptLog.shift();
+    // Must cover a whole set: the server checks attempts.counted == reps (≤ 1000).
+    if (this.attemptLog.length > 5000) this.attemptLog.shift();
   }
 
   get snapshot(): CounterSnapshot {
@@ -310,6 +332,8 @@ export class RepCounter {
   reset(): void {
     this.count = 0;
     this.attemptLog = [];
+    this.statFrames = 0;
+    this.statLost = 0;
     this.resetCalibration();
     this.phase = "searching";
     this.guidance = SEARCH_MSG;
@@ -327,6 +351,11 @@ export class RepCounter {
   ): CounterEvent[] {
     const events: CounterEvent[] = [];
     const m = this.measure(landmarks, width, height);
+
+    if (this.calibrated) {
+      this.statFrames++;
+      if (m.kind !== "ok") this.statLost++;
+    }
 
     if (m.kind !== "ok") {
       this.handleLost(timeMs, events, m.kind === "partial" ? m.guidance : null);
@@ -520,7 +549,13 @@ export class RepCounter {
     // An upright body in a landscape frame is someone standing or doing wall
     // pushups. An upright body in a PORTRAIT frame is what a sideways phone
     // with screen rotation locked produces, so that's allowed.
-    if (p.tilt > this.cfg.maxBodyTilt && !(p.portraitFrame && p.tilt > 90 - this.cfg.maxBodyTilt)) {
+    const rotatedFrameOk =
+      p.portraitFrame &&
+      p.tilt > 90 - this.cfg.maxBodyTilt &&
+      // If the motion sensor says the phone is physically upright, the image
+      // isn't rotated: an upright body really is upright (wall pushup).
+      this.deviceOrientation !== "portrait";
+    if (p.tilt > this.cfg.maxBodyTilt && !rotatedFrameOk) {
       return "Film from the side with the phone sideways, and get into pushup position";
     }
     if (p.atEdge) return "Move the phone further away so your whole body is in view";

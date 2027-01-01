@@ -15,13 +15,44 @@ import {
   type FormIssue,
 } from "@/lib/repCounter";
 import { say, sounds, stopSpeech, unlockAudio, unlockSpeech } from "@/lib/sound";
+import { useAuth } from "@/context/AuthContext";
+import { requestMotionAccess, watchPhysicalOrientation } from "@/lib/motion";
+import {
+  buildSet,
+  saveSet,
+  type MotionSensor,
+  type NewSet,
+  type RepDetail,
+  type SetFlags,
+  type SetMode,
+} from "@/lib/sets";
+import { APP_VERSION } from "@/lib/version";
 
 type ModelStatus = "loading" | "ready" | "error";
+type SaveState =
+  | { status: "idle" }
+  | { status: "saving" }
+  | { status: "synced" }
+  | { status: "queued" }
+  | { status: "error"; message: string };
+
 type Summary = {
   reps: number;
   durationMs: number;
   attempts: Attempt[];
   straightArm: number | null;
+  set: NewSet | null;
+  flags: SetFlags;
+};
+
+export type ChallengeInfo = { date: string; dayOfYear: number; target: number };
+
+type Props = {
+  mode: SetMode;
+  /** Today's date/target, captured by the page. */
+  challenge: ChallengeInfo;
+  /** Reps already saved today (live), for challenge progress. */
+  todayReps: number;
 };
 /** Sticky feedback: stays until a new message replaces it or a rep counts. */
 type Feedback = { id: number; text: string; tone: "good" | "bad" | "info" };
@@ -124,7 +155,8 @@ function attemptText(a: Attempt): string {
   }
 }
 
-export default function CameraTracker() {
+export default function CameraTracker({ mode, challenge, todayReps }: Props) {
+  const { user } = useAuth();
   const [enabled, setEnabled] = useState(false);
   const { stream, error: cameraError } = useCamera(enabled);
   useWakeLock(enabled);
@@ -151,6 +183,23 @@ export default function CameraTracker() {
   const [repFlash, setRepFlash] = useState(0);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [showDebug, setShowDebug] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState>({ status: "idle" });
+
+  // Per-set records for saving / verification.
+  const repDetailsRef = useRef<RepDetail[]>([]);
+  const startedAtRef = useRef<number>(0); // wall clock when counting started
+  const hiddenMsRef = useRef(0);
+  const hiddenSinceRef = useRef<number | null>(null);
+  const rotatedFrameRef = useRef(false);
+  const motionRef = useRef<MotionSensor>("unavailable");
+  const fpsStatsRef = useRef({ frames: 0, since: 0 });
+  /** Today's reps before this set, captured at Start (for challenge progress). */
+  const baselineRef = useRef(0);
+  const goalAnnouncedRef = useRef(false);
+  const challengeRef = useRef(challenge);
+  challengeRef.current = challenge;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
 
   useEffect(() => {
     soundOnRef.current = soundOn;
@@ -200,12 +249,30 @@ export default function CameraTracker() {
     (events: CounterEvent[], now: number) => {
       for (const ev of events) {
         if (ev.type === "rep") {
-          speak(String(ev.count), sounds.rep, 0);
+          const start = sessionStartRef.current ?? now;
+          repDetailsRef.current.push({
+            t: Math.round(now - start),
+            ms: Math.round(ev.durationMs),
+            elbow: Math.round(ev.bottomElbow),
+          });
           setRepFlash((n) => n + 1);
           setFeedback(null); // a full rep clears the last error
+
+          const ch = challengeRef.current;
+          const total = baselineRef.current + ev.count;
+          if (modeRef.current === "challenge" && !goalAnnouncedRef.current && total >= ch.target) {
+            goalAnnouncedRef.current = true;
+            speak(`${ev.count}. Day ${ch.dayOfYear} complete!`, sounds.ready, 0);
+            showFeedback(`Day ${ch.dayOfYear} done! Keep going or tap Finish`, "good");
+          } else {
+            speak(String(ev.count), sounds.rep, 0);
+          }
         } else if (ev.type === "calibrated") {
           speak("Ready. Go!", sounds.ready);
-          if (sessionStartRef.current === null) sessionStartRef.current = now;
+          if (sessionStartRef.current === null) {
+            sessionStartRef.current = now;
+            startedAtRef.current = Date.now();
+          }
           showFeedback("Counting — go!", "good");
         } else if (ev.type === "shallow") {
           speak("Go lower.", sounds.miss, 0);
@@ -249,6 +316,37 @@ export default function CameraTracker() {
     [showFeedback, speak],
   );
 
+  // Time spent in the background while counting (a tamper signal).
+  useEffect(() => {
+    if (!enabled) return;
+    const onVisibility = () => {
+      const counting = sessionStartRef.current !== null;
+      if (document.visibilityState === "hidden") {
+        if (counting && hiddenSinceRef.current === null) hiddenSinceRef.current = Date.now();
+      } else if (hiddenSinceRef.current !== null) {
+        hiddenMsRef.current += Date.now() - hiddenSinceRef.current;
+        hiddenSinceRef.current = null;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [enabled]);
+
+  // Physical phone orientation from the motion sensor (see lib/motion.ts).
+  useEffect(() => {
+    if (!enabled || motionRef.current === "denied" || motionRef.current === "unavailable") return;
+    const stop = watchPhysicalOrientation(
+      (o) => counterRef.current.setDeviceOrientation(o),
+      () => {
+        motionRef.current = "ok";
+      },
+    );
+    return () => {
+      stop();
+      counterRef.current.setDeviceOrientation(null);
+    };
+  }, [enabled]);
+
   // Detection → counting → drawing loop.
   useEffect(() => {
     if (!stream || modelStatus !== "ready") return;
@@ -290,8 +388,19 @@ export default function CameraTracker() {
 
       const counter = counterRef.current;
       const events = counter.update(landmarks, video.videoWidth, video.videoHeight, now);
-      drawSkeleton(ctx, landmarks, canvas.width, canvas.height, counter.snapshot.formIssue);
+      const snapNow = counter.snapshot;
+      drawSkeleton(ctx, landmarks, canvas.width, canvas.height, snapNow.formIssue);
       frames += 1;
+
+      if (sessionStartRef.current !== null) {
+        const st = fpsStatsRef.current;
+        if (st.since === 0) st.since = now;
+        st.frames += 1;
+        const d = snapNow.debug;
+        if (d && d.portraitFrame && d.tilt > 50 && (snapNow.phase === "ready" || snapNow.phase === "down")) {
+          rotatedFrameRef.current = true;
+        }
+      }
 
       if (events.length > 0) handleEvents(events, now);
       handleGuidance(counter.snapshot, now);
@@ -316,36 +425,100 @@ export default function CameraTracker() {
     };
   }, [stream, modelStatus, handleEvents, handleGuidance]);
 
-  const start = () => {
-    unlockAudio(); // both must happen inside a tap
-    unlockSpeech();
+  const resetSetRecords = () => {
     counterRef.current.reset();
     sessionStartRef.current = null;
+    startedAtRef.current = 0;
+    repDetailsRef.current = [];
+    hiddenMsRef.current = 0;
+    hiddenSinceRef.current = null;
+    rotatedFrameRef.current = false;
+    fpsStatsRef.current = { frames: 0, since: 0 };
+    goalAnnouncedRef.current = false;
+    baselineRef.current = todayReps;
     guidanceRef.current = { text: "", since: 0, announced: false };
     setSnap(counterRef.current.snapshot);
     setFeedback(null);
+  };
+
+  const start = () => {
+    // All of these must happen inside the tap.
+    unlockAudio();
+    unlockSpeech();
+    motionRef.current = "no-data";
+    void requestMotionAccess().then((access) => {
+      if (access === "denied") motionRef.current = "denied";
+      else if (access === "unavailable") motionRef.current = "unavailable";
+    });
+    resetSetRecords();
     setSummary(null);
+    setSaveState({ status: "idle" });
     setEnabled(true);
   };
 
-  const resetCount = () => {
-    counterRef.current.reset();
-    sessionStartRef.current = null;
-    setSnap(counterRef.current.snapshot);
-    setFeedback(null);
-  };
+  const resetCount = () => resetSetRecords();
+
+  const persist = useCallback(
+    (set: NewSet) => {
+      if (!user) {
+        setSaveState({ status: "error", message: "You're signed out." });
+        return;
+      }
+      setSaveState({ status: "saving" });
+      saveSet(user.uid, set, (err) => {
+        console.error("Set was refused after queueing:", err);
+        setSaveState({ status: "error", message: "The server refused this set." });
+      })
+        .then((r) => setSaveState({ status: r.status }))
+        .catch((err) => {
+          console.error("Saving set failed:", err);
+          setSaveState({ status: "error", message: "Couldn't save this set." });
+        });
+    },
+    [user],
+  );
 
   const finish = () => {
     const started = sessionStartRef.current;
     const counter = counterRef.current;
     stopSpeech();
-    setSummary({
-      reps: counter.snapshot.count,
-      durationMs: started === null ? 0 : performance.now() - started,
-      attempts: counter.attempts,
-      straightArm: counter.straightArmAngle,
+
+    const now = performance.now();
+    if (hiddenSinceRef.current !== null) {
+      hiddenMsRef.current += Date.now() - hiddenSinceRef.current;
+      hiddenSinceRef.current = null;
+    }
+    const durationMs = started === null ? 0 : Math.round(now - started);
+    const reps = counter.snapshot.count;
+    const attempts = counter.attempts;
+    const stats = counter.trackingStats;
+    const fpsSt = fpsStatsRef.current;
+    const flags: SetFlags = {
+      hiddenMs: Math.round(hiddenMsRef.current),
+      trackingLossPct: stats.frames ? Math.round((stats.lost / stats.frames) * 1000) / 10 : 0,
+      avgFps: fpsSt.since ? Math.round((fpsSt.frames / ((now - fpsSt.since) / 1000)) * 10) / 10 : 0,
+      rotatedFrame: rotatedFrameRef.current,
+      motionSensor: motionRef.current,
+    };
+
+    const ch = challengeRef.current;
+    const set = buildSet({
+      mode,
+      date: ch.date,
+      dayOfYear: ch.dayOfYear,
+      target: ch.target,
+      reps,
+      durationMs,
+      startedAt: startedAtRef.current || Date.now(),
+      repDetails: repDetailsRef.current,
+      attempts,
+      flags,
+      appVersion: APP_VERSION,
     });
+
+    setSummary({ reps, durationMs, attempts, straightArm: counter.straightArmAngle, set, flags });
     setEnabled(false);
+    if (set) persist(set);
   };
 
   // ----- Summary -----
@@ -391,7 +564,35 @@ export default function CameraTracker() {
               : "No rep attempts detected."}
           </p>
         )}
-        <p className="tracker__note">Saving sets to your history arrives with workout modes.</p>
+        {summary.set && (
+          <div className="savebox">
+            <p className={`savebox__status savebox__status--${saveState.status}`}>
+              {saveState.status === "saving" && "Saving…"}
+              {saveState.status === "synced" && "✓ Saved"}
+              {saveState.status === "queued" && "✓ Saved on this phone. It will sync when you're online."}
+              {saveState.status === "error" && `✗ ${saveState.message}`}
+            </p>
+            {saveState.status === "error" && (
+              <button type="button" className="btn btn--ghost" onClick={() => summary.set && persist(summary.set)}>
+                Retry saving
+              </button>
+            )}
+            <p className="savebox__verify">
+              {summary.set.verified
+                ? "✓ Camera-verified set"
+                : summary.flags.hiddenMs > 0
+                  ? `Not verified: the app was in the background for ${Math.round(summary.flags.hiddenMs / 1000)}s`
+                  : `Not verified: tracking dropped out ${summary.flags.trackingLossPct}% of the time`}
+            </p>
+            {mode === "challenge" && (
+              <p className="savebox__challenge">
+                {baselineRef.current + summary.reps >= challenge.target
+                  ? `Day ${challenge.dayOfYear} challenge complete: ${baselineRef.current + summary.reps} / ${challenge.target} 🎉`
+                  : `Day ${challenge.dayOfYear}: ${baselineRef.current + summary.reps} / ${challenge.target}, ${challenge.target - baselineRef.current - summary.reps} to go`}
+              </p>
+            )}
+          </div>
+        )}
         <button type="button" className="btn btn--primary" onClick={start}>
           Start another set
         </button>
@@ -409,6 +610,13 @@ export default function CameraTracker() {
         <div className="tracker-intro__art" aria-hidden="true">
           <span>📱</span>
         </div>
+        <p className="tracker-intro__mode">
+          {mode === "challenge"
+            ? `Day ${challenge.dayOfYear} challenge · ${challenge.target} pushup${challenge.target === 1 ? "" : "s"}${
+                todayReps > 0 ? ` · ${todayReps} done today` : ""
+              }`
+            : "Free train · as many as you like"}
+        </p>
         <h2>Quick setup</h2>
         <ol className="tracker-intro__steps">
           <li>
@@ -485,6 +693,13 @@ export default function CameraTracker() {
                 {soundOn ? "🔊" : "🔇"}
               </button>
             </div>
+
+            {mode === "challenge" && (
+              <div className="tracker__goal">
+                Day {challenge.dayOfYear}: {baselineRef.current + snap.count} / {challenge.target}
+                {baselineRef.current + snap.count >= challenge.target ? " ✓" : ""}
+              </div>
+            )}
 
             <div className={`tracker__count ${counting ? "" : "tracker__count--idle"}`}>
               <span key={repFlash} className="tracker__countNum">

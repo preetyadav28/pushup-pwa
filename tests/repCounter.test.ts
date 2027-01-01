@@ -361,6 +361,28 @@ test("rotated image: knee pushups are still rejected", () => {
   assert.equal(sim.count, 2);
 });
 
+test("rotated image + motion sensor says phone is upright = wall pushup, never counts", () => {
+  const rot = { rotated: true };
+  const sim = new Sim();
+  sim.counter.setDeviceOrientation("portrait");
+  sim.hold(TOP, 2000, rot).reps(5, 1200, 65, rot).hold(TOP, 500, rot);
+  assert.equal(sim.count, 0);
+});
+
+test("rotated image + motion sensor says phone is sideways = floor pushup, counts", () => {
+  const rot = { rotated: true };
+  const sim = new Sim();
+  sim.counter.setDeviceOrientation("landscape");
+  sim.start(rot).reps(5, 1200, 65, rot).hold(TOP, 500, rot);
+  assert.equal(sim.count, 5);
+});
+
+test("tracking stats count lost frames after setup", () => {
+  const sim = new Sim().start().reps(2, 1200, 65).hold(TOP, 1000, { visible: false }).hold(TOP, 500);
+  const { frames, lost } = sim.counter.trackingStats;
+  assert.ok(frames > 100 && lost >= 28 && lost <= 32, JSON.stringify({ frames, lost }));
+});
+
 test("upright body in a landscape frame (wall pushups) never counts", () => {
   const up = { uprightInLandscape: true };
   const sim = new Sim().hold(TOP, 2000, up).reps(6, 1200, 65, up).hold(TOP, 500, up);
