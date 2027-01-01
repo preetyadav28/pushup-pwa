@@ -2,11 +2,19 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { AuthProvider } from "@/context/AuthContext";
 import MobileGate from "@/components/MobileGate";
+import ServiceWorkerRegister from "@/components/ServiceWorkerRegister";
 
 export const metadata: Metadata = {
   title: "Pushup Tracker",
   description: "Camera-based pushup tracking with anti-cheat validation.",
   manifest: "/manifest.webmanifest",
+  icons: {
+    icon: [
+      { url: "/favicon.png", sizes: "32x32", type: "image/png" },
+      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+    ],
+    apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180" }],
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
@@ -35,6 +43,7 @@ export default function RootLayout({
           <div className="app-shell">{children}</div>
         </AuthProvider>
         <MobileGate />
+        <ServiceWorkerRegister />
       </body>
     </html>
   );

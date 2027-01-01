@@ -3,9 +3,12 @@ import type { PoseLandmarker, NormalizedLandmark } from "@mediapipe/tasks-vision
 // Keep the wasm version in lockstep with the installed npm package.
 const MEDIAPIPE_VERSION = "1.5.0";
 const WASM_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`;
-// "Lite" model: the fastest variant, plenty accurate for upper-body rep counting.
-const MODEL_URL =
-  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+// "Full" is more accurate (especially when the head hides the shoulders at the
+// bottom of a rep); "lite" is the fallback if it can't be loaded.
+const MODEL_URLS = [
+  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task",
+  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+];
 
 /** The 7 points we track, using MediaPipe's pose landmark indices. */
 export const POINTS = {
@@ -56,9 +59,9 @@ export function loadPoseLandmarker(): Promise<PoseLandmarker> {
       const { FilesetResolver, PoseLandmarker } = await import("@mediapipe/tasks-vision");
       const fileset = await FilesetResolver.forVisionTasks(WASM_BASE);
 
-      const create = (delegate: "GPU" | "CPU") =>
+      const create = (modelAssetPath: string, delegate: "GPU" | "CPU") =>
         PoseLandmarker.createFromOptions(fileset, {
-          baseOptions: { modelAssetPath: MODEL_URL, delegate },
+          baseOptions: { modelAssetPath, delegate },
           runningMode: "VIDEO",
           numPoses: 1,
           minPoseDetectionConfidence: 0.5,
@@ -66,12 +69,18 @@ export function loadPoseLandmarker(): Promise<PoseLandmarker> {
           minTrackingConfidence: 0.5,
         });
 
-      try {
-        return await create("GPU");
-      } catch (gpuErr) {
-        console.warn("GPU pose delegate unavailable, falling back to CPU.", gpuErr);
-        return await create("CPU");
+      let lastError: unknown;
+      for (const url of MODEL_URLS) {
+        for (const delegate of ["GPU", "CPU"] as const) {
+          try {
+            return await create(url, delegate);
+          } catch (err) {
+            console.warn(`Pose model failed (${delegate}, ${url.split("/").pop()})`, err);
+            lastError = err;
+          }
+        }
       }
+      throw lastError;
     })();
 
     // Allow a retry if loading failed (e.g. flaky network).

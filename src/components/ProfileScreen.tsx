@@ -65,9 +65,9 @@ export default function ProfileScreen() {
       </section>
 
       <section className="card card--muted">
-        <h2 className="card__heading">Camera tracking</h2>
+        <h2 className="card__heading">Pushups</h2>
         <p className="card__text">
-          Try the live pose tracker. Rep counting arrives in the next build.
+          Your camera counts every full rep. Setup takes about five seconds.
         </p>
         <Link href="/train" className="btn btn--primary">
           Start pushups

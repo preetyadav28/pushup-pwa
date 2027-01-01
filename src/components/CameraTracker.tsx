@@ -1,20 +1,22 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { NormalizedLandmark, PoseLandmarker } from "@mediapipe/tasks-vision";
 import { useCamera } from "@/hooks/useCamera";
 import { useWakeLock } from "@/hooks/useWakeLock";
+import { CONNECTIONS, POINTS, POINT_INDICES, isVisible, loadPoseLandmarker } from "@/lib/pose";
 import {
-  CONNECTIONS,
-  POINTS,
-  POINT_INDICES,
-  TOTAL_POINTS,
-  countVisible,
-  isVisible,
-  loadPoseLandmarker,
-} from "@/lib/pose";
+  RepCounter,
+  type CounterEvent,
+  type CounterPhase,
+  type CounterSnapshot,
+} from "@/lib/repCounter";
+import { sounds, unlockAudio } from "@/lib/sound";
 
 type ModelStatus = "loading" | "ready" | "error";
+type Summary = { reps: number; durationMs: number };
+type Toast = { id: number; text: string; tone: "ok" | "warn" };
 
 const COLOR_OK = "#3ddc84";
 const COLOR_LINE = "rgba(61, 220, 132, 0.85)";
@@ -32,7 +34,6 @@ function drawSkeleton(
   const px = (lm: NormalizedLandmark) => [lm.x * width, lm.y * height] as const;
   const scale = Math.max(width, height) / 640;
 
-  // Limbs
   ctx.lineCap = "round";
   ctx.lineWidth = 5 * scale;
   ctx.strokeStyle = COLOR_LINE;
@@ -48,35 +49,49 @@ function drawSkeleton(
     ctx.stroke();
   }
 
-  // Neck: head to the midpoint between the shoulders
   const head = landmarks[POINTS.head];
   const ls = landmarks[POINTS.leftShoulder];
   const rs = landmarks[POINTS.rightShoulder];
   if (isVisible(head) && isVisible(ls) && isVisible(rs)) {
     const [hx, hy] = px(head);
-    const mx = ((ls.x + rs.x) / 2) * width;
-    const my = ((ls.y + rs.y) / 2) * height;
     ctx.beginPath();
     ctx.moveTo(hx, hy);
-    ctx.lineTo(mx, my);
+    ctx.lineTo(((ls.x + rs.x) / 2) * width, ((ls.y + rs.y) / 2) * height);
     ctx.stroke();
   }
 
-  // Joints
   for (const i of POINT_INDICES) {
     const lm = landmarks[i];
     if (!lm) continue;
     const [x, y] = px(lm);
-    const visible = isVisible(lm);
     ctx.beginPath();
     ctx.arc(x, y, (i === POINTS.head ? 9 : 7) * scale, 0, Math.PI * 2);
-    ctx.fillStyle = visible ? COLOR_OK : COLOR_WEAK;
+    ctx.fillStyle = isVisible(lm) ? COLOR_OK : COLOR_WEAK;
     ctx.fill();
     ctx.lineWidth = 2 * scale;
     ctx.strokeStyle = "#0b0f14";
     ctx.stroke();
   }
 }
+
+function phaseTone(phase: CounterPhase): "ok" | "warn" | "info" {
+  if (phase === "ready" || phase === "down") return "ok";
+  if (phase === "calibrating") return "info";
+  return "warn";
+}
+
+function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+const REJECT_TEXT: Record<string, string> = {
+  "hands-moved": "Not counted: keep your hands planted",
+  "too-fast": "Not counted: that was a glitch",
+  "lost-tracking": "Not counted: lost sight of you mid-rep",
+};
 
 export default function CameraTracker() {
   const [enabled, setEnabled] = useState(false);
@@ -86,13 +101,24 @@ export default function CameraTracker() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const landmarkerRef = useRef<PoseLandmarker | null>(null);
+  const counterRef = useRef<RepCounter>(new RepCounter());
+  const soundOnRef = useRef(true);
+  const sessionStartRef = useRef<number | null>(null);
+  const toastIdRef = useRef(0);
 
   const [modelStatus, setModelStatus] = useState<ModelStatus>("loading");
-  const [visibleCount, setVisibleCount] = useState(0);
+  const [snap, setSnap] = useState<CounterSnapshot>(counterRef.current.snapshot);
   const [fps, setFps] = useState(0);
+  const [soundOn, setSoundOn] = useState(true);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [repFlash, setRepFlash] = useState(0);
+  const [summary, setSummary] = useState<Summary | null>(null);
 
-  // Start downloading the model immediately so it's ready by the time the
-  // user grants camera access.
+  useEffect(() => {
+    soundOnRef.current = soundOn;
+  }, [soundOn]);
+
+  // Download the model straight away so it's ready when the camera is.
   useEffect(() => {
     let cancelled = false;
     loadPoseLandmarker()
@@ -110,20 +136,52 @@ export default function CameraTracker() {
     };
   }, []);
 
-  // Attach the camera stream to the <video>.
+  // Clear a toast after a moment.
+  useEffect(() => {
+    if (!toast) return;
+    const id = setTimeout(() => setToast((t) => (t?.id === toast.id ? null : t)), 1800);
+    return () => clearTimeout(id);
+  }, [toast]);
+
+  // Attach the stream to the <video>.
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !stream) return;
     video.srcObject = stream;
-    video.play().catch(() => {
-      /* autoplay is allowed for muted inline video; ignore transient errors */
-    });
+    video.play().catch(() => {});
     return () => {
       video.srcObject = null;
     };
   }, [stream]);
 
-  // Detection + drawing loop.
+  const showToast = useCallback((text: string, tone: "ok" | "warn") => {
+    toastIdRef.current += 1;
+    setToast({ id: toastIdRef.current, text, tone });
+  }, []);
+
+  const handleEvents = useCallback(
+    (events: CounterEvent[], now: number) => {
+      for (const ev of events) {
+        if (ev.type === "rep") {
+          if (soundOnRef.current) sounds.rep();
+          setRepFlash((n) => n + 1);
+        } else if (ev.type === "calibrated") {
+          if (soundOnRef.current) sounds.ready();
+          if (sessionStartRef.current === null) sessionStartRef.current = now;
+          showToast("Counting! Go", "ok");
+        } else if (ev.type === "shallow") {
+          if (soundOnRef.current) sounds.miss();
+          showToast("Go lower — fill the bar", "warn");
+        } else if (ev.type === "rejected") {
+          if (soundOnRef.current) sounds.miss();
+          showToast(REJECT_TEXT[ev.reason] ?? "Not counted", "warn");
+        }
+      }
+    },
+    [showToast],
+  );
+
+  // Detection → counting → drawing loop.
   useEffect(() => {
     if (!stream || modelStatus !== "ready") return;
     const video = videoRef.current;
@@ -137,51 +195,49 @@ export default function CameraTracker() {
     let frames = 0;
     let fpsWindowStart = performance.now();
     let lastUiUpdate = 0;
-    let latestVisible = 0;
 
     const loop = () => {
       rafId = requestAnimationFrame(loop);
       const landmarker = landmarkerRef.current;
       if (!landmarker || video.readyState < 2) return;
 
-      // Match the canvas to the camera resolution so points line up.
       if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
         canvas.width = video.videoWidth;
         canvas.height = video.videoHeight;
       }
-
-      // Only run inference when there's a new frame.
       if (video.currentTime === lastVideoTime) return;
       lastVideoTime = video.currentTime;
 
-      // MediaPipe requires strictly increasing timestamps.
       const now = performance.now();
       const timestamp = now > lastTimestamp ? now : lastTimestamp + 1;
       lastTimestamp = timestamp;
 
       let landmarks: NormalizedLandmark[] | undefined;
       try {
-        const result = landmarker.detectForVideo(video, timestamp);
-        landmarks = result.landmarks[0];
+        landmarks = landmarker.detectForVideo(video, timestamp).landmarks[0];
       } catch (err) {
         console.error("Pose detection error:", err);
         return;
       }
 
       drawSkeleton(ctx, landmarks, canvas.width, canvas.height);
-      latestVisible = countVisible(landmarks);
+
+      const counter = counterRef.current;
+      const events = counter.update(landmarks, video.videoWidth, video.videoHeight, now);
       frames += 1;
 
-      // Throttle React state updates to ~4/sec to keep the loop smooth.
-      if (now - lastUiUpdate > 250) {
+      if (events.length > 0) handleEvents(events, now);
+
+      // Update the UI immediately on events, otherwise ~10×/sec.
+      if (events.length > 0 || now - lastUiUpdate > 100) {
         lastUiUpdate = now;
-        setVisibleCount(latestVisible);
-        const elapsed = now - fpsWindowStart;
-        if (elapsed >= 1000) {
-          setFps(Math.round((frames * 1000) / elapsed));
-          frames = 0;
-          fpsWindowStart = now;
-        }
+        setSnap(counter.snapshot);
+      }
+      const elapsed = now - fpsWindowStart;
+      if (elapsed >= 1000) {
+        setFps(Math.round((frames * 1000) / elapsed));
+        frames = 0;
+        fpsWindowStart = now;
       }
     };
 
@@ -190,25 +246,79 @@ export default function CameraTracker() {
       cancelAnimationFrame(rafId);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
     };
-  }, [stream, modelStatus]);
+  }, [stream, modelStatus, handleEvents]);
 
-  const allVisible = visibleCount === TOTAL_POINTS;
+  const start = () => {
+    unlockAudio(); // must happen inside a tap
+    counterRef.current.reset();
+    sessionStartRef.current = null;
+    setSnap(counterRef.current.snapshot);
+    setSummary(null);
+    setEnabled(true);
+  };
 
-  // ----- Pre-start screen -----
+  const resetCount = () => {
+    counterRef.current.reset();
+    sessionStartRef.current = null;
+    setSnap(counterRef.current.snapshot);
+  };
+
+  const finish = () => {
+    const started = sessionStartRef.current;
+    setSummary({
+      reps: counterRef.current.snapshot.count,
+      durationMs: started === null ? 0 : performance.now() - started,
+    });
+    setEnabled(false);
+  };
+
+  // ----- Summary -----
+  if (summary) {
+    const pace = summary.reps > 0 ? summary.durationMs / 1000 / summary.reps : 0;
+    return (
+      <div className="summary">
+        <p className="summary__label">Set complete</p>
+        <p className="summary__count">{summary.reps}</p>
+        <p className="summary__unit">{summary.reps === 1 ? "pushup" : "pushups"}</p>
+        <div className="summary__stats">
+          <div>
+            <span className="summary__stat">{formatDuration(summary.durationMs)}</span>
+            <span className="summary__statLabel">time</span>
+          </div>
+          <div>
+            <span className="summary__stat">{pace ? `${pace.toFixed(1)}s` : "—"}</span>
+            <span className="summary__statLabel">per rep</span>
+          </div>
+        </div>
+        <p className="tracker__note">Saving sets to your history arrives with workout modes.</p>
+        <button type="button" className="btn btn--primary" onClick={start}>
+          Start another set
+        </button>
+        <Link href="/" className="btn btn--ghost">
+          Done
+        </Link>
+      </div>
+    );
+  }
+
+  // ----- Pre-start -----
   if (!enabled) {
     return (
       <div className="tracker-intro">
         <div className="tracker-intro__art" aria-hidden="true">
-          <span>📷</span>
+          <span>📱</span>
         </div>
-        <h2>Set up your camera</h2>
+        <h2>Quick setup</h2>
         <ol className="tracker-intro__steps">
-          <li>Place your phone on the floor, about 1–1.5 m in front of you.</li>
-          <li>Prop it up so the front camera faces you.</li>
-          <li>Get into pushup position — head, shoulders and arms in view.</li>
+          <li>
+            Lean your phone against something on the floor, about an arm&apos;s length in front
+            of where your hands go, screen facing you.
+          </li>
+          <li>Tap Start, get into the top of a pushup and hold still for a second.</li>
+          <li>Go! Every full rep beeps. The bar on the side shows how low to go.</li>
         </ol>
-        <button type="button" className="btn btn--primary" onClick={() => setEnabled(true)}>
-          Start camera
+        <button type="button" className="btn btn--primary" onClick={start}>
+          Start
         </button>
         {modelStatus === "error" && (
           <p className="tracker__error">
@@ -219,7 +329,7 @@ export default function CameraTracker() {
     );
   }
 
-  // ----- Camera errors -----
+  // ----- Camera error -----
   if (cameraError) {
     return (
       <div className="tracker-intro">
@@ -232,20 +342,24 @@ export default function CameraTracker() {
     );
   }
 
-  // ----- Live view -----
+  // ----- Live -----
+  const live = modelStatus === "ready" && !!stream;
+  const counting = snap.phase === "ready" || snap.phase === "down";
+  const meter = Math.min(snap.depth, 1.15) / 1.15;
+  const target = 1 / 1.15;
+
   return (
     <div className="tracker">
       <div className="tracker__stage">
         <video ref={videoRef} className="tracker__video" playsInline muted autoPlay />
         <canvas ref={canvasRef} className="tracker__overlay" />
 
-        {(modelStatus === "loading" || !stream) && (
+        {!live && modelStatus !== "error" && (
           <div className="tracker__loading">
             <div className="spinner" />
             <span>{!stream ? "Starting camera…" : "Loading pose model…"}</span>
           </div>
         )}
-
         {modelStatus === "error" && (
           <div className="tracker__loading">
             <span className="tracker__error">
@@ -254,24 +368,62 @@ export default function CameraTracker() {
           </div>
         )}
 
-        {modelStatus === "ready" && stream && (
-          <div className="tracker__hud">
-            <span className={`pill ${allVisible ? "pill--ok" : "pill--warn"}`}>
-              {allVisible
-                ? "All 7 points tracked"
-                : `${visibleCount}/${TOTAL_POINTS} points · move so head, shoulders & arms are in view`}
-            </span>
-            <span className="pill pill--dim">{fps} fps</span>
-          </div>
+        {live && (
+          <>
+            <div className="tracker__hud">
+              <span className={`pill pill--${phaseTone(snap.phase)}`}>{snap.guidance}</span>
+              <button
+                type="button"
+                className="pill pill--dim tracker__sound"
+                onClick={() => setSoundOn((v) => !v)}
+                aria-label={soundOn ? "Mute beeps" : "Unmute beeps"}
+              >
+                {soundOn ? "🔊" : "🔇"}
+              </button>
+            </div>
+
+            <div className={`tracker__count ${counting ? "" : "tracker__count--idle"}`}>
+              <span key={repFlash} className="tracker__countNum">
+                {snap.count}
+              </span>
+            </div>
+
+            {snap.phase === "calibrating" && (
+              <div className="tracker__calib">
+                <div
+                  className="tracker__calibFill"
+                  style={{ width: `${Math.round(snap.calibrationProgress * 100)}%` }}
+                />
+              </div>
+            )}
+
+            {counting && (
+              <div className="meter" aria-hidden="true">
+                <div
+                  className={`meter__fill ${snap.depth >= 1 ? "meter__fill--ok" : ""}`}
+                  style={{ height: `${meter * 100}%` }}
+                />
+                <div className="meter__target" style={{ top: `${target * 100}%` }} />
+              </div>
+            )}
+
+            {toast && (
+              <div key={toast.id} className={`tracker__toast tracker__toast--${toast.tone}`}>
+                {toast.text}
+              </div>
+            )}
+
+            <span className="tracker__fps">{fps} fps</span>
+          </>
         )}
       </div>
 
-      <div className="tracker__footer">
-        <p className="tracker__note">
-          Tracking preview — rep counting arrives in the next build.
-        </p>
-        <button type="button" className="btn btn--ghost" onClick={() => setEnabled(false)}>
-          Stop camera
+      <div className="tracker__actions">
+        <button type="button" className="btn btn--ghost" onClick={resetCount}>
+          Reset
+        </button>
+        <button type="button" className="btn btn--primary" onClick={finish}>
+          Finish
         </button>
       </div>
     </div>
