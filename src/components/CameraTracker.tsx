@@ -8,16 +8,23 @@ import { useWakeLock } from "@/hooks/useWakeLock";
 import { CONNECTIONS, POINTS, POINT_INDICES, isVisible, loadPoseLandmarker } from "@/lib/pose";
 import {
   RepCounter,
+  type Attempt,
   type CounterEvent,
   type CounterPhase,
   type CounterSnapshot,
   type FormIssue,
 } from "@/lib/repCounter";
-import { sounds, unlockAudio } from "@/lib/sound";
+import { say, sounds, stopSpeech, unlockAudio, unlockSpeech } from "@/lib/sound";
 
 type ModelStatus = "loading" | "ready" | "error";
-type Summary = { reps: number; durationMs: number };
-type Toast = { id: number; text: string; tone: "ok" | "warn" };
+type Summary = {
+  reps: number;
+  durationMs: number;
+  attempts: Attempt[];
+  straightArm: number | null;
+};
+/** Sticky feedback: stays until a new message replaces it or a rep counts. */
+type Feedback = { id: number; text: string; tone: "good" | "bad" | "info" };
 
 const COLOR_OK = "#3ddc84";
 const COLOR_LINE = "rgba(61, 220, 132, 0.85)";
@@ -79,13 +86,43 @@ function formatDuration(ms: number): string {
 }
 
 const REJECT_TEXT: Record<string, string> = {
-  knees: "Not counted: full pushups only, knees off the floor",
-  "hips-sagging": "Not counted: hips sagged, keep your body straight",
-  "hips-piking": "Not counted: hips too high, keep your body straight",
-  "hands-moved": "Not counted: keep your hands planted",
-  "too-fast": "Not counted: that was a glitch",
-  "lost-tracking": "Not counted: lost sight of you mid-rep",
+  knees: "Not counted: knees off the floor",
+  "hips-sagging": "Not counted: hips sagging",
+  "hips-piking": "Not counted: hips too high",
+  "hands-moved": "Not counted: keep hands planted",
+  "lost-tracking": "Not counted: lost sight of you",
 };
+
+const REJECT_VOICE: Record<string, string> = {
+  knees: "Not counted. Knees off the floor.",
+  "hips-sagging": "Not counted. Lift your hips.",
+  "hips-piking": "Not counted. Lower your hips.",
+  "hands-moved": "Not counted. Keep your hands planted.",
+  "lost-tracking": "Not counted. I lost sight of you.",
+};
+
+function attemptText(a: Attempt): string {
+  switch (a.result) {
+    case "counted":
+      return `Counted · elbows reached ${a.lowestElbow}°`;
+    case "shallow":
+      return `Not low enough · lowest elbow ${a.lowestElbow}° (needs ≤100°)`;
+    case "no-lockout":
+      return `Arms not straight at the top · reached ${a.highestElbow ?? "?"}°`;
+    case "knees":
+      return "Knee pushup (knees bent or on the floor)";
+    case "hips-sagging":
+      return "Hips sagging";
+    case "hips-piking":
+      return "Hips too high";
+    case "hands-moved":
+      return "Hands moved during the rep";
+    case "lost-tracking":
+      return "Lost sight of you mid-rep";
+    case "too-fast":
+      return "Glitch (ignored)";
+  }
+}
 
 export default function CameraTracker() {
   const [enabled, setEnabled] = useState(false);
@@ -98,13 +135,19 @@ export default function CameraTracker() {
   const counterRef = useRef<RepCounter>(new RepCounter());
   const soundOnRef = useRef(true);
   const sessionStartRef = useRef<number | null>(null);
-  const toastIdRef = useRef(0);
+  const feedbackIdRef = useRef(0);
+  /** Tracks how long the current setup/problem guidance has been showing. */
+  const guidanceRef = useRef<{ text: string; since: number; announced: boolean }>({
+    text: "",
+    since: 0,
+    announced: false,
+  });
 
   const [modelStatus, setModelStatus] = useState<ModelStatus>("loading");
   const [snap, setSnap] = useState<CounterSnapshot>(counterRef.current.snapshot);
   const [fps, setFps] = useState(0);
   const [soundOn, setSoundOn] = useState(true);
-  const [toast, setToast] = useState<Toast | null>(null);
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [repFlash, setRepFlash] = useState(0);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [showDebug, setShowDebug] = useState(false);
@@ -131,13 +174,6 @@ export default function CameraTracker() {
     };
   }, []);
 
-  // Clear a toast after a moment.
-  useEffect(() => {
-    if (!toast) return;
-    const id = setTimeout(() => setToast((t) => (t?.id === toast.id ? null : t)), 1800);
-    return () => clearTimeout(id);
-  }, [toast]);
-
   // Attach the stream to the <video>.
   useEffect(() => {
     const video = videoRef.current;
@@ -149,31 +185,68 @@ export default function CameraTracker() {
     };
   }, [stream]);
 
-  const showToast = useCallback((text: string, tone: "ok" | "warn") => {
-    toastIdRef.current += 1;
-    setToast({ id: toastIdRef.current, text, tone });
+  const showFeedback = useCallback((text: string, tone: Feedback["tone"]) => {
+    feedbackIdRef.current += 1;
+    setFeedback({ id: feedbackIdRef.current, text, tone });
+  }, []);
+
+  /** Speak (or beep if the device can't speak), respecting the mute button. */
+  const speak = useCallback((text: string, fallback: () => void, dedupeMs?: number) => {
+    if (!soundOnRef.current) return;
+    if (!say(text, dedupeMs)) fallback();
   }, []);
 
   const handleEvents = useCallback(
     (events: CounterEvent[], now: number) => {
       for (const ev of events) {
         if (ev.type === "rep") {
-          if (soundOnRef.current) sounds.rep();
+          speak(String(ev.count), sounds.rep, 0);
           setRepFlash((n) => n + 1);
+          setFeedback(null); // a full rep clears the last error
         } else if (ev.type === "calibrated") {
-          if (soundOnRef.current) sounds.ready();
+          speak("Ready. Go!", sounds.ready);
           if (sessionStartRef.current === null) sessionStartRef.current = now;
-          showToast("Counting! Go", "ok");
+          showFeedback("Counting — go!", "good");
         } else if (ev.type === "shallow") {
-          if (soundOnRef.current) sounds.miss();
-          showToast("Go lower: elbows to 90°", "warn");
-        } else if (ev.type === "rejected") {
-          if (soundOnRef.current) sounds.miss();
-          showToast(REJECT_TEXT[ev.reason] ?? "Not counted", "warn");
+          speak("Go lower.", sounds.miss, 0);
+          showFeedback(`Go lower: elbows reached ${Math.round(ev.lowestElbow)}°, need 100°`, "bad");
+        } else if (ev.type === "no-lockout") {
+          speak("Straighten your arms at the top.", sounds.miss, 0);
+          showFeedback("Straighten your arms fully at the top", "bad");
+        } else if (ev.type === "rejected" && ev.reason !== "too-fast") {
+          speak(REJECT_VOICE[ev.reason] ?? "Not counted.", sounds.miss, 0);
+          showFeedback(REJECT_TEXT[ev.reason] ?? "Not counted", "bad");
         }
       }
     },
-    [showToast],
+    [showFeedback, speak],
+  );
+
+  /**
+   * Setup / form problems: once the same message has shown for ~1.2 s, pin it
+   * as sticky feedback and say it out loud, so it can be read or heard from
+   * across the room (it stays after you walk up to the phone).
+   */
+  const handleGuidance = useCallback(
+    (snapNow: CounterSnapshot, now: number) => {
+      const g = guidanceRef.current;
+      const problem =
+        snapNow.phase === "searching" ||
+        snapNow.phase === "positioning" ||
+        snapNow.formIssue !== null ||
+        /Lost you|Push back up/.test(snapNow.guidance);
+      if (snapNow.guidance !== g.text) {
+        guidanceRef.current = { text: snapNow.guidance, since: now, announced: false };
+        if (snapNow.phase === "calibrating") speak("Hold still.", () => {}, 8000);
+        return;
+      }
+      if (problem && !g.announced && now - g.since > 1200) {
+        g.announced = true;
+        showFeedback(snapNow.guidance, "bad");
+        speak(snapNow.guidance, () => {}, 6000);
+      }
+    },
+    [showFeedback, speak],
   );
 
   // Detection → counting → drawing loop.
@@ -221,6 +294,7 @@ export default function CameraTracker() {
       frames += 1;
 
       if (events.length > 0) handleEvents(events, now);
+      handleGuidance(counter.snapshot, now);
 
       // Update the UI immediately on events, otherwise ~10×/sec.
       if (events.length > 0 || now - lastUiUpdate > 100) {
@@ -240,13 +314,16 @@ export default function CameraTracker() {
       cancelAnimationFrame(rafId);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
     };
-  }, [stream, modelStatus, handleEvents]);
+  }, [stream, modelStatus, handleEvents, handleGuidance]);
 
   const start = () => {
-    unlockAudio(); // must happen inside a tap
+    unlockAudio(); // both must happen inside a tap
+    unlockSpeech();
     counterRef.current.reset();
     sessionStartRef.current = null;
+    guidanceRef.current = { text: "", since: 0, announced: false };
     setSnap(counterRef.current.snapshot);
+    setFeedback(null);
     setSummary(null);
     setEnabled(true);
   };
@@ -255,13 +332,18 @@ export default function CameraTracker() {
     counterRef.current.reset();
     sessionStartRef.current = null;
     setSnap(counterRef.current.snapshot);
+    setFeedback(null);
   };
 
   const finish = () => {
     const started = sessionStartRef.current;
+    const counter = counterRef.current;
+    stopSpeech();
     setSummary({
-      reps: counterRef.current.snapshot.count,
+      reps: counter.snapshot.count,
       durationMs: started === null ? 0 : performance.now() - started,
+      attempts: counter.attempts,
+      straightArm: counter.straightArmAngle,
     });
     setEnabled(false);
   };
@@ -284,6 +366,31 @@ export default function CameraTracker() {
             <span className="summary__statLabel">per rep</span>
           </div>
         </div>
+        {summary.attempts.length > 0 ? (
+          <div className="attempts">
+            <p className="attempts__title">Every attempt</p>
+            <ol className="attempts__list">
+              {summary.attempts.map((a, i) => (
+                <li
+                  key={i}
+                  className={a.result === "counted" ? "attempts__item--ok" : "attempts__item--bad"}
+                >
+                  <span className="attempts__icon">{a.result === "counted" ? "✓" : "✗"}</span>
+                  {attemptText(a)}
+                </li>
+              ))}
+            </ol>
+            {summary.straightArm !== null && (
+              <p className="attempts__meta">Your straight-arm reading: {summary.straightArm}°</p>
+            )}
+          </div>
+        ) : (
+          <p className="tracker__note">
+            {summary.straightArm === null
+              ? "Counting never started: hold the top of a pushup still for a second, side-on."
+              : "No rep attempts detected."}
+          </p>
+        )}
         <p className="tracker__note">Saving sets to your history arrives with workout modes.</p>
         <button type="button" className="btn btn--primary" onClick={start}>
           Start another set
@@ -404,9 +511,9 @@ export default function CameraTracker() {
               </div>
             )}
 
-            {toast && (
-              <div key={toast.id} className={`tracker__toast tracker__toast--${toast.tone}`}>
-                {toast.text}
+            {feedback && (
+              <div key={feedback.id} className={`feedback feedback--${feedback.tone}`}>
+                {feedback.text}
               </div>
             )}
 

@@ -749,3 +749,104 @@ a.btn {
     padding: 8px 0;
   }
 }
+
+/* ---------- Sticky feedback banner (readable from ~2 m) ---------- */
+.feedback {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 34px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  font-size: clamp(22px, 6vw, 36px);
+  font-weight: 800;
+  line-height: 1.15;
+  text-align: center;
+  letter-spacing: -0.3px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  animation: toast-in 0.2s ease-out;
+}
+
+.feedback--bad {
+  background: #ff8c32;
+  color: #1f0d00;
+}
+
+.feedback--good {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.feedback--info {
+  background: rgba(90, 170, 255, 0.95);
+  color: #04162b;
+}
+
+@media (orientation: landscape) and (max-height: 600px) {
+  .feedback {
+    font-size: clamp(22px, 4.2vw, 34px);
+    left: 48px;
+    right: 48px;
+  }
+}
+
+/* ---------- Attempt breakdown on the summary ---------- */
+.summary {
+  overflow-y: auto;
+}
+
+.attempts {
+  width: 100%;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+
+.attempts__title {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+}
+
+.attempts__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 34vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.attempts__list li {
+  display: flex;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.attempts__icon {
+  font-weight: 800;
+  width: 16px;
+  flex-shrink: 0;
+}
+
+.attempts__item--ok .attempts__icon {
+  color: var(--accent);
+}
+
+.attempts__item--bad .attempts__icon {
+  color: #ff8c32;
+}
+
+.attempts__meta {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}

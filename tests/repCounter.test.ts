@@ -251,6 +251,39 @@ test("counts when filmed facing the other way", () => {
   assert.equal(sim.count, 6);
 });
 
+// --- Lockout ----------------------------------------------------------------
+
+test("arms that read only 150° when straight still count (relative lockout)", () => {
+  const sim = new Sim().hold(150, 1500);
+  assert.equal(sim.countOf("calibrated"), 1);
+  for (let i = 0; i < 6; i++) sim.rep(1200, 65, {}, {}, 150);
+  sim.hold(150, 500);
+  assert.equal(sim.count, 6);
+});
+
+test("coming only partway up between reps gives a lockout cue, not a count", () => {
+  const sim = new Sim().start();
+  // Down to 65°, then up to only ~135° and back down, several times.
+  for (let i = 0; i < 4; i++) sim.rep(1200, 65, {}, {}, 135);
+  assert.equal(sim.count, 0);
+  assert.ok(sim.countOf("no-lockout") >= 3, `no-lockout cues: ${sim.countOf("no-lockout")}`);
+  // Locking out completes the rep already in progress (it did reach 65°),
+  // then two more full reps.
+  sim.hold(TOP, 400).reps(2, 1200, 65).hold(TOP, 400);
+  assert.equal(sim.count, 3);
+});
+
+test("attempt log records counted, shallow and knee attempts", () => {
+  const knees = { mode: "knees-flat" as const };
+  const sim = new Sim().start().reps(2, 1200, 65).reps(1, 1000, 115).hold(TOP, 600, knees).reps(1, 1200, 65, knees).hold(TOP, 500, knees);
+  const results = sim.counter.attempts.map((a) => a.result);
+  assert.deepEqual(results.filter((r) => r === "counted").length, 2);
+  assert.ok(results.includes("shallow"), JSON.stringify(results));
+  assert.ok(results.includes("knees"), JSON.stringify(results));
+  const shallow = sim.counter.attempts.find((a) => a.result === "shallow");
+  assert.ok(shallow && shallow.lowestElbow > 105 && shallow.lowestElbow < 125, JSON.stringify(shallow));
+});
+
 // --- Depth ------------------------------------------------------------------
 
 test("half pushups (elbows ~115°) don't count and cue 'go lower'", () => {

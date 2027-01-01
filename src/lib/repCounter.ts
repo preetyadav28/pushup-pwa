@@ -38,8 +38,17 @@ export type RepRejectReason =
 export type CounterEvent =
   | { type: "rep"; count: number; durationMs: number; bottomElbow: number }
   | { type: "rejected"; reason: RepRejectReason }
-  | { type: "shallow" }
+  | { type: "shallow"; lowestElbow: number }
+  | { type: "no-lockout"; highestElbow: number }
   | { type: "calibrated" };
+
+/** One attempted rep, for the end-of-set breakdown. */
+export type Attempt = {
+  result: "counted" | RepRejectReason | "shallow" | "no-lockout";
+  lowestElbow: number;
+  highestElbow?: number;
+  durationMs?: number;
+};
 
 export type CounterSnapshot = {
   phase: CounterPhase;
@@ -73,8 +82,18 @@ export const DEFAULT_CONFIG = {
   visibilityLenient: 0.3,
   footVisibilityMin: 0.3,
 
-  downAngle: 95,
+  /** Elbow angle the rep must reach. ~90° real bend, plus ~10° allowance for
+   *  where the pose model places the shoulder/elbow/wrist points. */
+  downAngle: 100,
+  /** Lockout target: within lockoutMargin of YOUR calibrated straight-arm
+   *  angle, but never stricter than upAngle. (Arms that read 150° when fully
+   *  straight would otherwise never "lock out".) */
   upAngle: 155,
+  lockoutMargin: 12,
+  /** Coming up at least this far from the bottom and then going back down
+   *  without locking out → "straighten your arms" cue. */
+  noLockoutRise: 25,
+  noLockoutFall: 20,
   /** Bent past this but never reached downAngle → "go lower". */
   shallowAngle: 125,
   /** Shoulders must drop at least this fraction of their top height. */
@@ -84,7 +103,7 @@ export const DEFAULT_CONFIG = {
   calibrationMs: 800,
   calibrationAngleStd: 8,
   calibrationHeightNoise: 0.05,
-  minTopElbow: 150,
+  minTopElbow: 145,
 
   /** Body (shoulder→ankle) must be within this many degrees of horizontal in
    *  a landscape frame (blocks standing / wall pushups). */
@@ -239,6 +258,9 @@ export class RepCounter {
   private topKneeSamples: number[] = [];
   private handAnchor: Pt | null = null;
   private handsMoved = false;
+  /** Highest elbow angle since the bottom (for the no-lockout cue). */
+  private risePeak: number | null = null;
+  private attemptLog: Attempt[] = [];
 
   // Tracking loss
   private lostSince: number | null = null;
@@ -246,6 +268,30 @@ export class RepCounter {
 
   constructor(config: Partial<CounterConfig> = {}) {
     this.cfg = { ...DEFAULT_CONFIG, ...config };
+  }
+
+  /** Your calibrated straight-arm elbow reading, or null before setup. */
+  get straightArmAngle(): number | null {
+    return this.calibrated ? Math.round(this.topElbow) : null;
+  }
+
+  /** Every attempted rep this set, oldest first. */
+  get attempts(): Attempt[] {
+    return [...this.attemptLog];
+  }
+
+  /** Lockout angle for this person. */
+  private get upEff(): number {
+    return Math.min(this.cfg.upAngle, this.topElbow - this.cfg.lockoutMargin);
+  }
+
+  private logAttempt(a: Attempt) {
+    this.attemptLog.push({
+      ...a,
+      lowestElbow: Math.round(a.lowestElbow),
+      highestElbow: a.highestElbow === undefined ? undefined : Math.round(a.highestElbow),
+    });
+    if (this.attemptLog.length > 200) this.attemptLog.shift();
   }
 
   get snapshot(): CounterSnapshot {
@@ -263,6 +309,7 @@ export class RepCounter {
   /** Clear the count and require the top hold again. */
   reset(): void {
     this.count = 0;
+    this.attemptLog = [];
     this.resetCalibration();
     this.phase = "searching";
     this.guidance = SEARCH_MSG;
@@ -524,7 +571,7 @@ export class RepCounter {
     this.calibrationProgress = Math.min(1, (t - start) / this.cfg.calibrationMs);
 
     if (t - start >= this.cfg.calibrationMs) {
-      this.topElbow = Math.max(this.cfg.upAngle + 5, median(this.calElbow));
+      this.topElbow = median(this.calElbow);
       this.calibrated = true;
       this.clearCalibrationSamples();
       this.phase = "ready";
@@ -578,12 +625,30 @@ export class RepCounter {
   }
 
   private track(p: Pose, elbow: number, smooth: Smoothed, t: number, events: CounterEvent[]) {
-    const { downAngle, upAngle } = this.cfg;
+    const { downAngle } = this.cfg;
+    const upAngle = this.upEff;
     this.depth = Math.max(0, (this.topElbow - smooth.elbow) / (this.topElbow - downAngle));
 
     if (this.phase === "down") {
       this.bottomElbow = Math.min(this.bottomElbow, elbow);
       this.accumulate(p, smooth);
+
+      // Came most of the way up, then went back down without locking out.
+      if (elbow > this.bottomElbow + this.cfg.noLockoutRise) {
+        this.risePeak = Math.max(this.risePeak ?? elbow, elbow);
+      }
+      if (this.risePeak !== null && elbow < this.risePeak - this.cfg.noLockoutFall) {
+        events.push({ type: "no-lockout", highestElbow: this.risePeak });
+        this.logAttempt({ result: "no-lockout", lowestElbow: this.bottomElbow, highestElbow: this.risePeak });
+        this.guidance = "Straighten your arms fully at the top";
+        this.bottomElbow = elbow;
+        this.risePeak = null;
+        this.kneeAngles = [];
+        this.hipDevs = [];
+        this.kneeDevs = [];
+        this.heightPairs = [];
+      }
+
       if (elbow >= upAngle) {
         this.heightPairs.push([smooth.shoulderH, smooth.kneeH]);
         this.finishRep(t, events);
@@ -606,7 +671,8 @@ export class RepCounter {
     if (elbow >= upAngle) {
       // Back at the top: a dip that never reached depth gets a "go lower" cue.
       if (this.dipMin <= this.cfg.shallowAngle) {
-        events.push({ type: "shallow" });
+        events.push({ type: "shallow", lowestElbow: this.dipMin });
+        this.logAttempt({ result: "shallow", lowestElbow: this.dipMin });
         this.guidance = "Go lower: elbows to 90°";
       } else if (this.formIssue) {
         this.guidance = this.formMessage(this.formIssue);
@@ -624,6 +690,7 @@ export class RepCounter {
       this.phase = "down";
       this.repStart = this.topTime;
       this.bottomElbow = elbow;
+      this.risePeak = null;
       this.guidance = "Push up!";
     }
   }
@@ -643,6 +710,7 @@ export class RepCounter {
 
     if (reason) {
       events.push({ type: "rejected", reason });
+      this.logAttempt({ result: reason, lowestElbow: this.bottomElbow, durationMs });
       if (reason === "hands-moved") this.guidance = "Keep your hands planted on the floor";
       else if (reason === "too-fast") this.guidance = "Keep going";
       else this.guidance = this.formMessage(reason);
@@ -651,6 +719,7 @@ export class RepCounter {
 
     this.count += 1;
     events.push({ type: "rep", count: this.count, durationMs, bottomElbow: this.bottomElbow });
+    this.logAttempt({ result: "counted", lowestElbow: this.bottomElbow, durationMs });
     this.guidance = "Nice! Keep going";
   }
 
@@ -697,6 +766,7 @@ export class RepCounter {
 
     if (this.phase === "down" && gap > this.cfg.lostRepMs) {
       events.push({ type: "rejected", reason: "lost-tracking" });
+      this.logAttempt({ result: "lost-tracking", lowestElbow: this.bottomElbow });
       this.phase = "ready";
       this.armed = false;
     }

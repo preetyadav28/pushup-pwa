@@ -43,3 +43,54 @@ export const sounds = {
   /** Not deep enough / rep not counted. */
   miss: () => tone(220, 0, 180, 0.2),
 };
+
+// ---------------------------------------------------------------------------
+// Spoken feedback (the phone's built-in voice), so you can hear the count and
+// why a rep didn't count from across the room.
+
+let lastSpoken = "";
+let lastSpokenAt = 0;
+
+function speechAvailable(): boolean {
+  return typeof window !== "undefined" && "speechSynthesis" in window;
+}
+
+/** Call from a tap: some browsers (iOS) only allow speech after a gesture. */
+export function unlockSpeech(): void {
+  if (!speechAvailable()) return;
+  try {
+    const u = new SpeechSynthesisUtterance(" ");
+    u.volume = 0;
+    window.speechSynthesis.speak(u);
+  } catch {
+    // Not essential.
+  }
+}
+
+/**
+ * Speak a short phrase, interrupting anything still being said. Repeats of
+ * the same phrase within `dedupeMs` are skipped. Returns false if the device
+ * can't speak.
+ */
+export function say(text: string, dedupeMs = 4000): boolean {
+  if (!speechAvailable()) return false;
+  const now = Date.now();
+  if (text === lastSpoken && now - lastSpokenAt < dedupeMs) return true;
+  lastSpoken = text;
+  lastSpokenAt = now;
+  try {
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.1;
+    u.lang = "en-US";
+    synth.speak(u);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function stopSpeech(): void {
+  if (speechAvailable()) window.speechSynthesis.cancel();
+}
