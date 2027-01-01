@@ -275,9 +275,10 @@ a.btn {
 }
 
 .train__header {
-  display: flex;
+  display: grid;
+  grid-template-columns: 40px 1fr 40px;
   align-items: center;
-  justify-content: space-between;
+  min-height: 40px;
 }
 
 .train__back,
@@ -287,18 +288,28 @@ a.btn {
 }
 
 .train__back {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
   border-radius: 50%;
   border: 1px solid var(--border);
   color: var(--text);
   text-decoration: none;
-  font-size: 18px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.train__back svg {
+  display: block;
+  /* the chevron's visual weight sits right of centre; nudge it back */
+  transform: translateX(-1px);
 }
 
 .train__title {
   margin: 0;
   font-size: 18px;
+  line-height: 1;
+  text-align: center;
 }
 
 /* ---------- Camera tracker ---------- */

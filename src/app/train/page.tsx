@@ -28,10 +28,22 @@ export default function TrainPage() {
     <main className="screen train">
       <header className="train__header">
         <Link href="/" className="train__back" aria-label="Back to profile">
-          ←
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M15 18l-6-6 6-6" />
+          </svg>
         </Link>
         <h1 className="train__title">Pushups</h1>
-        <span className="train__spacer" />
+        <span className="train__spacer" aria-hidden="true" />
       </header>
       <CameraTracker />
     </main>
