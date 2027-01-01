@@ -212,7 +212,7 @@ async function fsList(path, opts = "") {
   const names = [];
   let token = "";
   do {
-    const url = `${FS_BASE}/${path}?pageSize=300&showMissing=true&mask.fieldPaths=__none__${opts}${token ? `&pageToken=${token}` : ""}`;
+    const url = `${FS_BASE}/${path}?pageSize=300&mask.fieldPaths=zz${opts}${token ? `&pageToken=${token}` : ""}`;
     const res = await fetch(url);
     if (!res.ok) throw new Error(`list ${path}: ${res.status} ${await res.text()}`);
     const body = await res.json();
