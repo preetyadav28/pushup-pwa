@@ -16,10 +16,14 @@ import {
 import {
   doc,
   getDoc,
+  onSnapshot,
   setDoc,
+  updateDoc,
   serverTimestamp,
   Timestamp,
 } from "firebase/firestore";
+import { localDateKey } from "@/lib/dates";
+import { ensureMember } from "@/lib/people";
 import {
   getFirebaseAuth,
   getDb,
@@ -55,6 +59,7 @@ async function ensureUserProfile(user: User): Promise<UserProfile> {
       email: user.email,
       photoURL: user.photoURL,
       createdAt: serverTimestamp(),
+      startDate: localDateKey(new Date()),
     };
     await setDoc(ref, newProfile);
     // Return a client-side timestamp for immediate display (serverTimestamp
@@ -62,7 +67,14 @@ async function ensureUserProfile(user: User): Promise<UserProfile> {
     return { ...newProfile, createdAt: Timestamp.now() };
   }
 
-  return snap.data() as UserProfile;
+  const existing = snap.data() as UserProfile;
+  // Profiles from before missed-day tracking: they join today.
+  if (!existing.startDate) {
+    const startDate = localDateKey(new Date());
+    await updateDoc(ref, { startDate });
+    return { ...existing, startDate };
+  }
+  return existing;
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -75,10 +87,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false);
       return;
     }
+    let stopProfile: (() => void) | null = null;
     const unsubscribe = onAuthStateChanged(getFirebaseAuth(), async (u) => {
+      stopProfile?.();
+      stopProfile = null;
       setUser(u);
       try {
         setProfile(u ? await ensureUserProfile(u) : null);
+        if (u) {
+          ensureMember(u.uid).catch((err) => console.error("Joining member list failed:", err));
+          // Keep the profile live (name/photo edits on the Profile tab).
+          stopProfile = onSnapshot(
+            doc(getDb(), "users", u.uid),
+            (s) => s.exists() && setProfile(s.data() as UserProfile),
+            (err) => console.error("Profile listener failed:", err),
+          );
+        }
       } catch (err) {
         console.error("Failed to load user profile:", err);
         setProfile(null);
@@ -86,7 +110,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setLoading(false);
       }
     });
-    return () => unsubscribe();
+    return () => {
+      unsubscribe();
+      stopProfile?.();
+    };
   }, []);
 
   const signInWithGoogle = async () => {

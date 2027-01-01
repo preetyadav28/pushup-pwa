@@ -144,3 +144,22 @@ export function yearGrid(days: DaySummary[], year: number, today: string): YearC
   for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
   return weeks;
 }
+
+/**
+ * Days missed: every finished day (yesterday or earlier) from the day after
+ * the person joined, within `today`'s year, whose reps fell short of the
+ * target, even by one. The joining day itself is free.
+ */
+export function missedDays(days: DaySummary[], startDate: string | null, today: string): string[] {
+  const yearStart = `${today.slice(0, 4)}-01-01`;
+  const joinedNextDay = startDate ? addDays(startDate, 1) : yearStart;
+  let cursor = joinedNextDay > yearStart ? joinedNextDay : yearStart;
+  const map = byDate(days);
+  const missed: string[] = [];
+  while (cursor < today) {
+    const day = map.get(cursor);
+    if ((day?.reps ?? 0) < targetFor(cursor)) missed.push(cursor);
+    cursor = addDays(cursor, 1);
+  }
+  return missed;
+}

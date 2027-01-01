@@ -95,3 +95,19 @@ test("year grid: 1 Jan 2027 (a Friday) sits on the Friday row; statuses are righ
   const dated = weeks.flat().filter((c) => c.date);
   assert.equal(dated.length, 365);
 });
+
+import { missedDays } from "../src/lib/stats";
+
+test("missed days: joining day free, short by one counts, today not counted", () => {
+  const d = (date: string, reps: number) => ({ date, dayOfYear: 0, target: 0, reps, verifiedReps: reps, sets: 1 });
+  // Joined 1 Jan. 2 Jan (target 2) done, 3 Jan (target 3) only 2, 4 Jan nothing, 5 Jan is today.
+  const days = [d("2027-01-01", 0), d("2027-01-02", 2), d("2027-01-03", 2)];
+  assert.deepEqual(missedDays(days, "2027-01-01", "2027-01-05"), ["2027-01-03", "2027-01-04"]);
+});
+
+test("missed days: only this year, and not before joining", () => {
+  assert.deepEqual(missedDays([], "2026-12-20", "2027-01-03"), ["2027-01-01", "2027-01-02"]);
+  assert.deepEqual(missedDays([], "2027-03-10", "2027-03-10"), []);
+  assert.deepEqual(missedDays([], "2027-03-10", "2027-03-12"), ["2027-03-11"]);
+  assert.deepEqual(missedDays([], null, "2027-01-02"), ["2027-01-01"]);
+});

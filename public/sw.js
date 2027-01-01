@@ -1,9 +1,9 @@
 // Service worker:
 //  - makes the app installable and shows the last loaded page when offline
 //    (page loads are network-first, so a new deployment is always picked up)
-//  - keeps the app-icon badge right for the new day, and sends the optional
-//    evening reminder, when the browser wakes it (Periodic Background Sync)
-const CACHE = "pushup-pages-v2";
+//  - keeps the app-icon badge (pushups left today) right for the new day when
+//    the browser wakes it (Periodic Background Sync)
+const CACHE = "pushup-pages-v3";
 const STATE_CACHE = "pushup-state";
 const STATE_URL = "/__home-state";
 const KEEP = [CACHE, STATE_CACHE];
@@ -56,7 +56,7 @@ self.addEventListener("fetch", (event) => {
   );
 });
 
-// ---------- Home screen: badge + evening reminder ----------
+// ---------- Home screen: badge ----------
 
 function pad(n) {
   return String(n).padStart(2, "0");
@@ -82,14 +82,6 @@ async function readState() {
   }
 }
 
-async function writeState(state) {
-  const cache = await caches.open(STATE_CACHE);
-  await cache.put(
-    STATE_URL,
-    new Response(JSON.stringify(state), { headers: { "Content-Type": "application/json" } }),
-  );
-}
-
 async function dailyCheck() {
   const state = await readState();
   if (!state) return; // never signed in on this device
@@ -102,37 +94,12 @@ async function dailyCheck() {
 
   if (self.navigator.setAppBadge) {
     try {
-      if (state.badge && remaining > 0) await self.navigator.setAppBadge(remaining);
+      if (remaining > 0) await self.navigator.setAppBadge(remaining);
       else await self.navigator.clearAppBadge();
     } catch {
       /* ignore */
     }
   }
-
-  const due =
-    state.reminder &&
-    remaining > 0 &&
-    now.getHours() >= state.reminderHour &&
-    state.remindedOn !== date &&
-    self.Notification &&
-    Notification.permission === "granted";
-  if (!due) return;
-
-  // Don't nag while the app is open on screen.
-  const open = await self.clients.matchAll({ type: "window" });
-  if (open.some((c) => c.visibilityState === "visible")) return;
-
-  await self.registration.showNotification(`Day ${target}: ${remaining} pushups to go`, {
-    body:
-      reps > 0
-        ? `You've done ${reps} of ${target} today. Finish the streak!`
-        : `Today's challenge is ${target} pushups.`,
-    icon: "/icons/icon-192.png",
-    badge: "/icons/badge-96.png",
-    tag: "daily-reminder",
-    data: { url: "/train?mode=challenge" },
-  });
-  await writeState({ ...state, remindedOn: date });
 }
 
 self.addEventListener("periodicsync", (event) => {
@@ -141,16 +108,4 @@ self.addEventListener("periodicsync", (event) => {
 
 self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "daily-check") event.waitUntil(dailyCheck());
-});
-
-self.addEventListener("notificationclick", (event) => {
-  event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || "/";
-  event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
-      const client = clients.find((c) => new URL(c.url).origin === self.location.origin);
-      if (client) return client.focus().then((c) => (c && "navigate" in c ? c.navigate(url) : undefined));
-      return self.clients.openWindow(url);
-    }),
-  );
 });

@@ -1,6 +1,6 @@
 rules_version = '2';
 
-// Pushup Tracker security rules.
+// Pushup Tracker security rules (private friend challenge).
 //
 // Sets are counted on the phone, so these rules are the server-side check
 // that a modified app can't write impossible data:
@@ -13,15 +13,15 @@ rules_version = '2';
 //   - createdAt must be the server's own timestamp
 //   - saved sets can't be edited or deleted
 //
-// Daily summaries (users/{uid}/days/{date}) and yearly totals
-// (users/{uid}/totals/{year}) can only change together with a brand-new set,
-// and must go up by exactly that set's reps, verified reps and 1 set. A set can
-// only be saved alongside both updates.
+// Daily summaries (users/{uid}/days/{date}) can only change together with a
+// brand-new set, and must go up by exactly that set's reps. Everyone signed in
+// can read everyone's daily summaries and profiles (the group board).
 //
-// Friends: joining a group needs its real invite code; codes are unique and
-// permanent; users/{uid}.groupIds can only gain a group you've just joined.
-// Group-mates can read each other's daily summaries and yearly totals (for
-// leaderboards). Individual sets stay private to their owner.
+// Profiles: your join date (startDate) is set once, near today, and can't be
+// moved later (it decides which days count as missed).
+//
+// Dinners: a claim must ask every other member (meta/members) to confirm;
+// each of them votes once, only for themselves; votes can't be changed.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -41,39 +41,12 @@ service cloud.firestore {
       return /databases/$(database)/documents/users/$(uid)/days/$(date);
     }
 
-    function totalsPath(uid, year) {
-      return /databases/$(database)/documents/users/$(uid)/totals/$(year);
+    function membersPath() {
+      return /databases/$(database)/documents/meta/members;
     }
 
-    function groupPath(groupId) {
-      return /databases/$(database)/documents/groups/$(groupId);
-    }
-
-    function memberPath(groupId, uid) {
-      return /databases/$(database)/documents/groups/$(groupId)/members/$(uid);
-    }
-
-    function groupIdsOf(uid) {
-      return get(/databases/$(database)/documents/users/$(uid)).data.get('groupIds', []);
-    }
-
-    // True if the signed-in user shares at least one group with `uid`.
-    function sharesGroup(uid) {
-      return signedIn() && groupIdsOf(uid).hasAny(groupIdsOf(request.auth.uid));
-    }
-
-    // users/{uid}.groupIds may stay the same, lose groups (leaving), or gain
-    // exactly the group named in lastJoinedGroup, which needs a membership
-    // doc written in the same batch (and that needs the invite code).
-    function groupIdsChangeOk(before) {
-      let afterList = request.resource.data.get('groupIds', []);
-      let after = afterList.toSet();
-      let joined = request.resource.data.get('lastJoinedGroup', '');
-      return after == before
-          || before.hasAll(afterList)
-          || (joined is string && joined.size() > 0
-              && after == before.union([joined].toSet())
-              && existsAfter(memberPath(joined, request.auth.uid)));
+    function isDateKey(v) {
+      return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
     function dateNearNow(d) {
@@ -106,32 +79,30 @@ service cloud.firestore {
           && s.createdAt == request.time;
     }
 
-    // The day summary and yearly total written in the same batch must point
-    // at this set.
+    // The day summary written in the same batch must point at this set.
     function linkedToDay(uid, setId, date) {
       return existsAfter(dayPath(uid, date))
-          && getAfter(dayPath(uid, date)).data.lastSetId == setId
-          && existsAfter(totalsPath(uid, date.split('-')[0]))
-          && getAfter(totalsPath(uid, date.split('-')[0])).data.lastSetId == setId;
+          && getAfter(dayPath(uid, date)).data.lastSetId == setId;
     }
 
-    function validTotalsWrite(uid, year) {
-      let d = request.resource.data;
-      let fields = ['year', 'reps', 'verifiedReps', 'sets', 'lastSetId', 'updatedAt'];
-      let s = getAfter(setPath(uid, d.lastSetId)).data;
-      let oldReps = resource == null ? 0 : resource.data.reps;
-      let oldVerified = resource == null ? 0 : resource.data.verifiedReps;
-      let oldSets = resource == null ? 0 : resource.data.sets;
-      return d.keys().hasOnly(fields) && d.keys().hasAll(fields)
-          && d.year == int(year)
-          && d.lastSetId is string
-          && !exists(setPath(uid, d.lastSetId))
-          && existsAfter(setPath(uid, d.lastSetId))
-          && s.date.split('-')[0] == year
-          && d.reps == oldReps + s.reps
-          && d.verifiedReps == oldVerified + (s.verified ? s.reps : 0)
-          && d.sets == oldSets + 1
-          && d.updatedAt == request.time;
+    function validProfile(d, userId) {
+      return d.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'startDate',
+                               'customName', 'customPhoto', 'groupIds', 'lastJoinedGroup'])
+          && d.uid == userId
+          && (!('customName' in d)
+              || (d.customName is string && d.customName.size() >= 1 && d.customName.size() <= 30))
+          && (!('customPhoto' in d)
+              || (d.customPhoto is string && d.customPhoto.size() <= 200000
+                  && d.customPhoto.matches('data:image/jpeg;base64,.*')));
+    }
+
+    // Set once (near today), then fixed.
+    function startDateOk() {
+      let before = resource == null ? null : resource.data.get('startDate', null);
+      let after = request.resource.data.get('startDate', null);
+      return before != null
+          ? after == before
+          : (after == null || (isDateKey(after) && dateNearNow(after)));
     }
 
     function validDayWrite(uid, date) {
@@ -156,11 +127,10 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      // Profiles are readable by signed-in users (names/photos for friends).
       allow read: if signedIn();
-      allow create: if isOwner(userId) && groupIdsChangeOk([].toSet());
-      allow update: if isOwner(userId)
-                    && groupIdsChangeOk(resource.data.get('groupIds', []).toSet());
+      allow create, update: if isOwner(userId)
+                            && validProfile(request.resource.data, userId)
+                            && startDateOk();
       allow delete: if false;
 
       match /sets/{setId} {
@@ -173,62 +143,52 @@ service cloud.firestore {
       }
 
       match /days/{date} {
-        allow read: if isOwner(userId) || sharesGroup(userId);
+        allow read: if signedIn();
         allow create, update: if isOwner(userId) && validDayWrite(userId, date);
         allow delete: if false;
       }
-
-      match /totals/{year} {
-        allow read: if isOwner(userId) || sharesGroup(userId);
-        allow create, update: if isOwner(userId) && validTotalsWrite(userId, year);
-        allow delete: if false;
-      }
     }
 
-    match /inviteCodes/{code} {
-      // Look up one code at a time; no listing codes.
-      allow get: if signedIn();
-      allow list: if false;
-      allow create: if signedIn()
-                    && request.resource.data.keys().hasOnly(['groupId', 'name', 'createdAt'])
-                    && request.resource.data.keys().hasAll(['groupId', 'name', 'createdAt'])
-                    && request.resource.data.createdAt == request.time
-                    && request.resource.data.name == getAfter(groupPath(request.resource.data.groupId)).data.name
-                    && getAfter(groupPath(request.resource.data.groupId)).data.code == code
-                    && getAfter(groupPath(request.resource.data.groupId)).data.ownerUid == request.auth.uid;
-      // Codes are permanent (so they can never be re-pointed at another group).
-      allow update, delete: if false;
+    // Who's in the challenge. You can only add yourself.
+    match /meta/{docId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && docId == 'members'
+                    && request.resource.data.keys().hasOnly(['uids'])
+                    && request.resource.data.uids == [request.auth.uid];
+      allow update: if signedIn() && docId == 'members'
+                    && request.resource.data.keys().hasOnly(['uids'])
+                    && request.resource.data.uids.toSet()
+                         == resource.data.uids.toSet().union([request.auth.uid].toSet())
+                    && request.resource.data.uids.size() == request.resource.data.uids.toSet().size();
+      allow delete: if false;
     }
 
-    match /groups/{groupId} {
-      // Members only (the invite code doc carries the name for people joining).
-      allow get: if signedIn() && exists(memberPath(groupId, request.auth.uid));
-      allow list: if false;
-      allow create: if signedIn()
-                    && request.resource.data.keys().hasOnly(['name', 'code', 'ownerUid', 'createdAt'])
-                    && request.resource.data.keys().hasAll(['name', 'code', 'ownerUid', 'createdAt'])
-                    && request.resource.data.ownerUid == request.auth.uid
-                    && request.resource.data.name is string
-                    && request.resource.data.name.size() >= 1
-                    && request.resource.data.name.size() <= 40
-                    && request.resource.data.code.matches('^[ABCDEFGHJKMNPQRSTUVWXYZ2-9]{6}$')
-                    && request.resource.data.createdAt == request.time
-                    && getAfter(/databases/$(database)/documents/inviteCodes/$(request.resource.data.code)).data.groupId == groupId;
-      allow update, delete: if false;
+    match /dinnerClaims/{claimId} {
+      allow read: if signedIn();
 
-      match /members/{memberId} {
-        allow read: if signedIn() && exists(memberPath(groupId, request.auth.uid));
-        allow create: if isOwner(memberId)
-                      && request.resource.data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'code', 'joinedAt'])
-                      && request.resource.data.keys().hasAll(['uid', 'displayName', 'photoURL', 'code', 'joinedAt'])
-                      && request.resource.data.uid == memberId
-                      && request.resource.data.displayName is string
-                      && request.resource.data.displayName.size() <= 80
-                      && request.resource.data.code == getAfter(groupPath(groupId)).data.code
-                      && request.resource.data.joinedAt == request.time;
-        allow update: if false;
-        allow delete: if isOwner(memberId);
-      }
+      // "My dinner is done": must ask every other member, with no votes yet.
+      allow create: if signedIn()
+                    && request.resource.data.keys().hasOnly(['uid', 'approvers', 'votes', 'createdAt'])
+                    && request.resource.data.keys().hasAll(['uid', 'approvers', 'votes', 'createdAt'])
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.createdAt == request.time
+                    && request.resource.data.votes == {}
+                    && request.resource.data.approvers is list
+                    && request.resource.data.approvers.size() >= 1
+                    && request.resource.data.approvers.size() == request.resource.data.approvers.toSet().size()
+                    && request.resource.data.approvers.toSet()
+                         == get(membersPath()).data.uids.toSet().difference([request.auth.uid].toSet());
+
+      // An approver adds their own yes/no, once.
+      allow update: if signedIn()
+                    && request.auth.uid in resource.data.approvers
+                    && !(request.auth.uid in resource.data.votes)
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes'])
+                    && request.resource.data.votes.diff(resource.data.votes).affectedKeys().hasOnly([request.auth.uid])
+                    && request.resource.data.votes[request.auth.uid] is bool;
+
+      // Withdraw your own claim before anyone has answered.
+      allow delete: if isOwner(resource.data.uid) && resource.data.votes.size() == 0;
     }
   }
 }

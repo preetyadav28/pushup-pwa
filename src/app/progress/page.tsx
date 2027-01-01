@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import RequireAuth from "@/components/RequireAuth";
 import BottomNav from "@/components/BottomNav";
 import DailyChart from "@/components/DailyChart";
@@ -39,25 +40,14 @@ function Progress({ uid }: { uid: string }) {
       <h1 className="page__title">Progress</h1>
       {error && <p className="card__text">{error}</p>}
 
-      <section className="card streak">
-        <div>
-          <p className="streak__label">Current streak</p>
-          <p className="streak__value">
+      <section className="tiles">
+        <div className="tile">
+          <p className="tile__label">Current streak</p>
+          <p className="tile__value">
             {loading ? "…" : s.current}
             <small> day{s.current === 1 ? "" : "s"}</small>
           </p>
-        </div>
-        <div className="streak__best">
-          <span>Best</span>
-          <strong>{loading ? "…" : s.best}</strong>
-        </div>
-      </section>
-
-      <section className="tiles">
-        <div className="tile">
-          <p className="tile__label">Best day</p>
-          <p className="tile__value">{r.bestDay ? r.bestDay.reps : "—"}</p>
-          <p className="tile__sub">{r.bestDay ? shortDate(r.bestDay.date) : "No sets yet"}</p>
+          <p className="tile__sub">best {s.best}</p>
         </div>
         <div className="tile">
           <p className="tile__label">Best set</p>
@@ -88,6 +78,16 @@ function Progress({ uid }: { uid: string }) {
         <h2 className="card__heading">{year} challenge</h2>
         <YearCalendar weeks={weeks} today={today.date} />
       </section>
+
+      <Link href="/history" className="card history-link">
+        <span>
+          <strong>Set history</strong>
+          <small>Every set you&apos;ve recorded</small>
+        </span>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <path d="m9 6 6 6-6 6" />
+        </svg>
+      </Link>
 
       <BottomNav />
     </main>

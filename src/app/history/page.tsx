@@ -49,7 +49,7 @@ function SetRow({ set, running }: { set: SavedSet; running: number | null }) {
       <button type="button" className="log__row" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <span className="log__reps">{set.reps}</span>
         <span className="log__meta">
-          {set.mode === "challenge" ? "Challenge" : "Free train"} · {clock(set.startedAt)}
+          {clock(set.startedAt)}
           {running !== null && <span className="log__running"> · {running} so far</span>}
         </span>
         <span className={`setlist__badge ${set.verified ? "setlist__badge--ok" : ""}`}>

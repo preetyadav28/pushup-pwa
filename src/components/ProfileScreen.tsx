@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
@@ -8,7 +8,11 @@ import { useTodaySets } from "@/hooks/useTodaySets";
 import { useDays } from "@/hooks/useDays";
 import { streaks } from "@/lib/stats";
 import BottomNav from "@/components/BottomNav";
-import HomeScreenSettings from "@/components/HomeScreenSettings";
+import EveryoneToday from "@/components/EveryoneToday";
+import DinnerConfirmations from "@/components/DinnerConfirmations";
+import IosBadgePrompt from "@/components/IosBadgePrompt";
+import { useEveryone } from "@/hooks/useEveryone";
+import { publicName, publicPhoto } from "@/lib/types";
 
 function initials(name: string | null, email: string | null): string {
   const source = name || email || "?";
@@ -21,12 +25,12 @@ function timeOf(ms: number): string {
 
 /** Home: today's challenge, both workout modes, and today's sets. */
 export default function ProfileScreen() {
-  const { user, profile, signOutUser } = useAuth();
-  const [signingOut, setSigningOut] = useState(false);
+  const { user, profile } = useAuth();
   const { today, sets, loading, error, totalReps } = useTodaySets(user?.uid);
   const { days } = useDays(user?.uid);
   const streak = streaks(days, today.date).current;
   const router = useRouter();
+  const { rows, claims, loading: everyoneLoading } = useEveryone(!!user);
 
   // Came from an invite link before signing in: go back to it.
   useEffect(() => {
@@ -44,23 +48,14 @@ export default function ProfileScreen() {
 
   if (!user) return null;
 
-  const name = profile?.displayName ?? user.displayName ?? "Athlete";
+  const name = profile ? publicName(profile) : user.displayName ?? "Athlete";
   const email = profile?.email ?? user.email ?? "";
-  const photo = profile?.photoURL ?? user.photoURL ?? null;
+  const photo = profile ? publicPhoto(profile) : user.photoURL ?? null;
   const firstName = name.split(" ")[0];
 
   const done = totalReps >= today.target;
   const progress = Math.min(1, totalReps / today.target);
   const remaining = Math.max(0, today.target - totalReps);
-
-  const handleSignOut = async () => {
-    setSigningOut(true);
-    try {
-      await signOutUser();
-    } finally {
-      setSigningOut(false);
-    }
-  };
 
   return (
     <main className="screen profile">
@@ -81,6 +76,8 @@ export default function ProfileScreen() {
           </span>
         )}
       </header>
+
+      <IosBadgePrompt />
 
       <section className={`card challenge ${done ? "challenge--done" : ""}`}>
         <div className="challenge__top">
@@ -105,18 +102,14 @@ export default function ProfileScreen() {
               ? `Done for today 🎉${totalReps > today.target ? ` (+${totalReps - today.target} extra)` : ""}`
               : `${remaining} to go. Every full pushup today counts.`}
         </p>
-        <Link href="/train?mode=challenge" className="btn btn--primary">
+        <Link href="/train" className="btn btn--primary">
           {done ? "Do more" : totalReps > 0 ? "Continue challenge" : "Start challenge"}
         </Link>
       </section>
 
-      <section className="card card--muted">
-        <h2 className="card__heading">Free train</h2>
-        <p className="card__text">No target. Record as many full pushups as you like.</p>
-        <Link href="/train?mode=free" className="btn btn--ghost">
-          Start free train
-        </Link>
-      </section>
+      <DinnerConfirmations claims={claims} rows={rows} me={user.uid} />
+
+      <EveryoneToday rows={rows} me={user.uid} loading={everyoneLoading} />
 
       <section className="card">
         <h2 className="card__heading">Today&apos;s sets</h2>
@@ -130,7 +123,7 @@ export default function ProfileScreen() {
               <li key={s.id} className="setlist__item">
                 <span className="setlist__reps">{s.reps}</span>
                 <span className="setlist__meta">
-                  {s.mode === "challenge" ? "Challenge" : "Free train"} · {timeOf(s.startedAt)}
+                  {timeOf(s.startedAt)}
                   {sets.length > 1 && ` · ${sets.slice(0, i + 1).reduce((n, x) => n + x.reps, 0)} total`}
                 </span>
                 <span
@@ -145,16 +138,6 @@ export default function ProfileScreen() {
         )}
       </section>
 
-      <HomeScreenSettings />
-
-      <button
-        type="button"
-        className="btn btn--ghost profile__signout"
-        onClick={handleSignOut}
-        disabled={signingOut}
-      >
-        {signingOut ? "Signing out…" : "Sign out"}
-      </button>
       <BottomNav />
     </main>
   );
