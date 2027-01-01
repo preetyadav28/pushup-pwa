@@ -1311,7 +1311,7 @@ a.btn {
   background: transparent;
 }
 
-.cal__cell--today {
+.cal__cell--is-today {
   box-shadow: 0 0 0 1.5px var(--text);
 }
 

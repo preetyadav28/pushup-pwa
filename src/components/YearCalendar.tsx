@@ -69,7 +69,7 @@ export default function YearCalendar({ weeks, today }: { weeks: YearCell[][]; to
                     key={di}
                     type="button"
                     role="gridcell"
-                    className={`cal__cell cal__cell--${c.status} ${c.date === today ? "cal__cell--today" : ""} ${
+                    className={`cal__cell cal__cell--${c.status} ${c.date === today ? "cal__cell--is-today" : ""} ${
                       selected?.date === c.date ? "cal__cell--selected" : ""
                     }`}
                     aria-label={`${longDate(c.date)}: ${c.reps} of ${c.target}, ${STATUS_TEXT[c.status]}`}
