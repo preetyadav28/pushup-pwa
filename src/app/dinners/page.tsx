@@ -6,19 +6,23 @@ import RequireAuth from "@/components/RequireAuth";
 import BottomNav from "@/components/BottomNav";
 import Avatar from "@/components/Avatar";
 import DinnerConfirmations from "@/components/DinnerConfirmations";
-import { useEveryone } from "@/hooks/useEveryone";
+import { useCircle, useCurrentGroup } from "@/hooks/useCircle";
+import GroupSwitcher from "@/components/GroupSwitcher";
+import Link from "next/link";
 import { claimStatus, waitingOn } from "@/lib/dinners";
-import { cancelClaim, ClaimError, createClaim } from "@/lib/people";
+import { cancelClaim, createClaim, GroupError } from "@/lib/groups";
 
 function when(ms: number): string {
   return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
 function Dinners({ user }: { user: User }) {
-  const { rows, claims, loading, error } = useEveryone(true);
+  const { groups, rowsFor, nameOf, loading } = useCircle(user.uid);
+  const { current, choose } = useCurrentGroup(groups);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const nameOf = (uid: string) => rows.find((r) => r.uid === uid)?.name ?? "Someone";
+  const rows = current ? rowsFor(current.id) : [];
+  const claims = current?.claims ?? [];
 
   const me = rows.find((r) => r.uid === user.uid);
   const myPending = claims.find((c) => c.uid === user.uid && claimStatus(c) === "pending");
@@ -31,10 +35,11 @@ function Dinners({ user }: { user: User }) {
     setBusy(true);
     setActionError(null);
     try {
-      await createClaim(user.uid);
+      if (!current) return;
+      await createClaim(user.uid, current);
     } catch (err) {
       console.error("Claim failed:", err);
-      setActionError(err instanceof ClaimError ? err.message : "Couldn't send it. Try again.");
+      setActionError(err instanceof GroupError ? err.message : "Couldn't send it. Try again.");
     } finally {
       setBusy(false);
     }
@@ -44,7 +49,8 @@ function Dinners({ user }: { user: User }) {
     setBusy(true);
     setActionError(null);
     try {
-      await cancelClaim(id);
+      if (!current) return;
+      await cancelClaim(current.id, id);
     } catch (err) {
       console.error("Cancel failed:", err);
       setActionError("Couldn't withdraw it. Someone may have already answered.");
@@ -57,17 +63,27 @@ function Dinners({ user }: { user: User }) {
     <main className="screen page">
       <h1 className="page__title">Dinners</h1>
       <p className="page__intro">
-        Miss a day, even by one pushup, and you owe the group a dinner. Total counts every dinner owed this year,
-        including ones already hosted.
+        Miss a day, even by one pushup, and you owe a dinner to every group you&apos;re in. Total counts every
+        dinner owed this year, including ones already hosted.
       </p>
-      {error && <p className="card__text">{error}</p>}
 
-      <DinnerConfirmations claims={claims} rows={rows} me={user.uid} />
+      <DinnerConfirmations groups={groups} nameOf={nameOf} me={user.uid} />
+
+      {!loading && !current && (
+        <section className="card">
+          <p className="card__text">Dinners are owed within a group. Create or join one first.</p>
+          <Link href="/friends" className="btn btn--primary">
+            Create or join a group
+          </Link>
+        </section>
+      )}
+      <GroupSwitcher groups={groups} current={current} onChoose={choose} />
 
       {me && me.dinnersDue > 0 && (
         <section className="card owe">
           <p className="owe__text">
-            You owe <strong>{me.dinnersDue}</strong> dinner{me.dinnersDue === 1 ? "" : "s"}.
+            You owe <strong>{me.dinnersDue}</strong> dinner{me.dinnersDue === 1 ? "" : "s"}
+            {groups.length > 1 && current ? ` to ${current.name}` : ""}.
           </p>
           {myPending ? (
             <>
@@ -85,7 +101,9 @@ function Dinners({ user }: { user: User }) {
               <button className="btn btn--primary" disabled={busy} onClick={claim}>
                 {busy ? "Sending…" : "I've hosted a dinner"}
               </button>
-              <p className="card__text owe__wait">Everyone else has to confirm it before it comes off your count.</p>
+              <p className="card__text owe__wait">
+                Everyone else in the group has to confirm it before it comes off your count.
+              </p>
             </>
           )}
           {actionError && <p className="form-error">{actionError}</p>}
@@ -94,7 +112,7 @@ function Dinners({ user }: { user: User }) {
 
       <section className="card board">
         <div className="card__row board__head">
-          <h2 className="card__heading">Dinners</h2>
+          <h2 className="card__heading">{current && groups.length > 1 ? current.name : "Dinners"}</h2>
           {!loading && (
             <span className="everyone__count">
               {totalDue} due · {totalAll} total

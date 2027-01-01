@@ -175,3 +175,13 @@ export function missedDays(days: DaySummary[], startDate: string | null, today: 
   }
   return missed;
 }
+
+/**
+ * In a group, missed days count from the later of the day you joined the app
+ * and the day you joined that group (the joining day itself is free).
+ */
+export function groupStart(appStart: string | null, groupJoin: string | null): string | null {
+  if (!appStart) return groupJoin;
+  if (!groupJoin) return appStart;
+  return appStart > groupJoin ? appStart : groupJoin;
+}

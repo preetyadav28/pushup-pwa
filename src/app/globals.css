@@ -1614,6 +1614,8 @@ a.btn {
 }
 
 .invite__code {
+  display: grid;
+  place-items: center;
   flex: 1;
   min-width: 0;
   border: 1px dashed var(--border);
@@ -2230,4 +2232,69 @@ a.btn {
 .train__preview {
   padding: 24px;
   text-align: center;
+}
+
+/* ---------- Groups ---------- */
+.gswitch {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.gswitch::-webkit-scrollbar {
+  display: none;
+}
+
+.gswitch__chip {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 8px 14px;
+  background: var(--surface);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.gswitch__chip--on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.gsection {
+  padding: 8px;
+}
+
+.gsection__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 10px 6px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.gsection__name {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 17px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gsection__manage {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 600;
+  flex-shrink: 0;
 }

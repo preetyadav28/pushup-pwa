@@ -2,10 +2,20 @@
 
 import Link from "next/link";
 import Avatar from "@/components/Avatar";
-import type { PersonRow } from "@/hooks/useEveryone";
+import type { PersonRow } from "@/hooks/useCircle";
 
 /** Who's done today's challenge, and how many days each person has missed. */
-export default function EveryoneToday({ rows, me, loading }: { rows: PersonRow[]; me: string; loading: boolean }) {
+export default function EveryoneToday({
+  rows,
+  me,
+  loading,
+  title = "Everyone today",
+}: {
+  rows: PersonRow[];
+  me: string;
+  loading: boolean;
+  title?: string;
+}) {
   const sorted = [...rows].sort(
     (a, b) => Number(b.uid === me) - Number(a.uid === me) || Number(b.done) - Number(a.done) || a.name.localeCompare(b.name),
   );
@@ -13,7 +23,7 @@ export default function EveryoneToday({ rows, me, loading }: { rows: PersonRow[]
   return (
     <section className="card everyone">
       <div className="card__row">
-        <h2 className="card__heading">Everyone today</h2>
+        <h2 className="card__heading">{title}</h2>
         {!loading && rows.length > 0 && (
           <span className="everyone__count">
             {doneCount}/{rows.length} done

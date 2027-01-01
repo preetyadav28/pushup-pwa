@@ -15,14 +15,20 @@ rules_version = '2';
 //
 // Daily summaries (users/{uid}/days/{date}) can only change together with a
 // brand-new set, and must go up by exactly that set's reps, never past the
-// day's target (no extra logging once the day is done). Everyone signed in
-// can read everyone's daily summaries and profiles (the group board).
+// day's target (no extra logging once the day is done).
+//
+// Privacy: you can only see the profiles, sets and day totals of people you
+// share at least one group with. Groups are visible to their members only.
+//
+// Groups: anyone can create one; joining needs its invite code; any member can
+// rename it. The first group ("original") is made from the people who were in
+// the app before groups existed (meta/members), so they don't need a code.
 //
 // Profiles: your join date (startDate) is set once, near today, and can't be
 // moved later (it decides which days count as missed).
 //
-// Dinners: a claim must ask every other member (meta/members) to confirm;
-// each of them votes once, only for themselves; votes can't be changed.
+// Dinners (groups/{g}/claims): a claim must ask every other member of that
+// group; each votes once, only for themselves; votes can't be changed.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -44,6 +50,51 @@ service cloud.firestore {
 
     function membersPath() {
       return /databases/$(database)/documents/meta/members;
+    }
+
+    function groupPath(g) {
+      return /databases/$(database)/documents/groups/$(g);
+    }
+
+    function memberDocPath(g, uid) {
+      return /databases/$(database)/documents/groups/$(g)/members/$(uid);
+    }
+
+    function groupIdsOf(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data.get('groupIds', []);
+    }
+
+    function inOriginal(uid) {
+      return exists(groupPath('original')) && uid in get(groupPath('original')).data.memberIds;
+    }
+
+    // You and `uid` share at least one group.
+    function sharesGroup(uid) {
+      return signedIn()
+          && (groupIdsOf(uid).hasAny(groupIdsOf(request.auth.uid))
+              || (inOriginal(uid) && inOriginal(request.auth.uid)));
+    }
+
+    function canSee(uid) {
+      return isOwner(uid) || sharesGroup(uid);
+    }
+
+    // users/{uid}.groupIds may stay the same, lose groups (leaving), or gain
+    // the group named in lastJoinedGroup, if you're a member of it after the write.
+    function groupIdsChangeOk(before) {
+      let afterList = request.resource.data.get('groupIds', []);
+      let after = afterList.toSet();
+      let joined = request.resource.data.get('lastJoinedGroup', '');
+      return after == before
+          || before.hasAll(afterList)
+          || (joined is string && joined.size() > 0
+              && after == before.union([joined].toSet())
+              && existsAfter(groupPath(joined))
+              && request.auth.uid in getAfter(groupPath(joined)).data.memberIds);
+    }
+
+    function validGroupName(n) {
+      return n is string && n.size() >= 1 && n.size() <= 40;
     }
 
     function isDateKey(v) {
@@ -129,15 +180,20 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow read: if signedIn();
-      allow create, update: if isOwner(userId)
-                            && validProfile(request.resource.data, userId)
-                            && startDateOk();
+      allow read: if canSee(userId);
+      allow create: if isOwner(userId)
+                    && validProfile(request.resource.data, userId)
+                    && startDateOk()
+                    && groupIdsChangeOk([].toSet());
+      allow update: if isOwner(userId)
+                    && validProfile(request.resource.data, userId)
+                    && startDateOk()
+                    && groupIdsChangeOk(resource.data.get('groupIds', []).toSet());
       allow delete: if false;
 
       match /sets/{setId} {
-        // Members can see each other's sets (best set on the Progress page).
-        allow read: if signedIn();
+        // People in your groups can see your sets (best set on Progress).
+        allow read: if canSee(userId);
         allow create: if isOwner(userId)
                       && validSet(request.resource.data, userId)
                       && linkedToDay(userId, setId, request.resource.data.date);
@@ -145,52 +201,115 @@ service cloud.firestore {
       }
 
       match /days/{date} {
-        allow read: if signedIn();
+        allow read: if canSee(userId);
         allow create, update: if isOwner(userId) && validDayWrite(userId, date);
         allow delete: if false;
       }
     }
 
-    // Who's in the challenge. You can only add yourself.
+    // Who was in the app before groups existed (frozen; seeds the first group).
     match /meta/{docId} {
       allow read: if signedIn();
-      allow create: if signedIn() && docId == 'members'
-                    && request.resource.data.keys().hasOnly(['uids'])
-                    && request.resource.data.uids == [request.auth.uid];
-      allow update: if signedIn() && docId == 'members'
-                    && request.resource.data.keys().hasOnly(['uids'])
-                    && request.resource.data.uids.toSet()
-                         == resource.data.uids.toSet().union([request.auth.uid].toSet())
-                    && request.resource.data.uids.size() == request.resource.data.uids.toSet().size();
+      allow write: if false;
+    }
+
+    match /inviteCodes/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn()
+                    && request.resource.data.keys().hasOnly(['groupId', 'name', 'createdAt'])
+                    && request.resource.data.keys().hasAll(['groupId', 'name', 'createdAt'])
+                    && request.resource.data.createdAt == request.time
+                    && getAfter(groupPath(request.resource.data.groupId)).data.code == code
+                    && getAfter(groupPath(request.resource.data.groupId)).data.createdBy == request.auth.uid
+                    && request.resource.data.name == getAfter(groupPath(request.resource.data.groupId)).data.name;
+      // Renaming a group renames its invite too; nothing else can change.
+      allow update: if signedIn()
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+                    && request.auth.uid in get(groupPath(resource.data.groupId)).data.memberIds
+                    && request.resource.data.name == getAfter(groupPath(resource.data.groupId)).data.name;
       allow delete: if false;
     }
 
-    match /dinnerClaims/{claimId} {
-      allow read: if signedIn();
+    match /groups/{groupId} {
+      allow get: if signedIn() && (resource == null || request.auth.uid in resource.data.memberIds);
+      allow list: if false;
 
-      // "My dinner is done": must ask every other member, with no votes yet.
       allow create: if signedIn()
-                    && request.resource.data.keys().hasOnly(['uid', 'approvers', 'votes', 'createdAt'])
-                    && request.resource.data.keys().hasAll(['uid', 'approvers', 'votes', 'createdAt'])
-                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.keys().hasOnly(['name', 'code', 'createdBy', 'createdAt', 'memberIds'])
+                    && request.resource.data.keys().hasAll(['name', 'code', 'createdBy', 'createdAt', 'memberIds'])
+                    && request.resource.data.createdBy == request.auth.uid
+                    && validGroupName(request.resource.data.name)
+                    && request.resource.data.code.matches('^[ABCDEFGHJKMNPQRSTUVWXYZ2-9]{6}$')
                     && request.resource.data.createdAt == request.time
-                    && request.resource.data.votes == {}
-                    && request.resource.data.approvers is list
-                    && request.resource.data.approvers.size() >= 1
-                    && request.resource.data.approvers.size() == request.resource.data.approvers.toSet().size()
-                    && request.resource.data.approvers.toSet()
-                         == get(membersPath()).data.uids.toSet().difference([request.auth.uid].toSet());
+                    && getAfter(/databases/$(database)/documents/inviteCodes/$(request.resource.data.code)).data.groupId == groupId
+                    && (request.resource.data.memberIds == [request.auth.uid]
+                        // The first group: exactly the people already in the app.
+                        || (groupId == 'original'
+                            && request.auth.uid in get(membersPath()).data.uids
+                            && request.resource.data.memberIds.toSet() == get(membersPath()).data.uids.toSet()
+                            && request.resource.data.memberIds.size() == get(membersPath()).data.uids.size()));
 
-      // An approver adds their own yes/no, once.
-      allow update: if signedIn()
-                    && request.auth.uid in resource.data.approvers
-                    && !(request.auth.uid in resource.data.votes)
-                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes'])
-                    && request.resource.data.votes.diff(resource.data.votes).affectedKeys().hasOnly([request.auth.uid])
-                    && request.resource.data.votes[request.auth.uid] is bool;
+      allow update: if signedIn() && (
+          // Any member can rename it.
+          (request.auth.uid in resource.data.memberIds
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
+            && validGroupName(request.resource.data.name))
+          // Join: add yourself, with a membership doc that carries the real code.
+          || (!(request.auth.uid in resource.data.memberIds)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds'])
+            && request.resource.data.memberIds.toSet() == resource.data.memberIds.toSet().union([request.auth.uid].toSet())
+            && request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1
+            && existsAfter(memberDocPath(groupId, request.auth.uid)))
+          // Leave: remove yourself.
+          || (request.auth.uid in resource.data.memberIds
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds'])
+            && request.resource.data.memberIds.toSet() == resource.data.memberIds.toSet().difference([request.auth.uid].toSet())
+            && request.resource.data.memberIds.size() == resource.data.memberIds.size() - 1)
+        );
+      allow delete: if false;
 
-      // Withdraw your own claim before anyone has answered.
-      allow delete: if isOwner(resource.data.uid) && resource.data.votes.size() == 0;
+      // When each person joined (missed days in this group count from the next day).
+      match /members/{memberId} {
+        allow read: if signedIn() && request.auth.uid in get(groupPath(groupId)).data.memberIds;
+        allow create: if isOwner(memberId)
+                      && request.resource.data.keys().hasOnly(['uid', 'code', 'joinDate', 'joinedAt'])
+                      && request.resource.data.keys().hasAll(['uid', 'code', 'joinDate', 'joinedAt'])
+                      && request.resource.data.uid == memberId
+                      && request.resource.data.code == getAfter(groupPath(groupId)).data.code
+                      && isDateKey(request.resource.data.joinDate)
+                      && dateNearNow(request.resource.data.joinDate)
+                      && request.resource.data.joinedAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(memberId);
+      }
+
+      // Dinner claims in this group.
+      match /claims/{claimId} {
+        allow read: if signedIn() && request.auth.uid in get(groupPath(groupId)).data.memberIds;
+
+        allow create: if signedIn()
+                      && request.resource.data.keys().hasOnly(['uid', 'approvers', 'votes', 'createdAt'])
+                      && request.resource.data.keys().hasAll(['uid', 'approvers', 'votes', 'createdAt'])
+                      && request.resource.data.uid == request.auth.uid
+                      && request.auth.uid in get(groupPath(groupId)).data.memberIds
+                      && request.resource.data.createdAt == request.time
+                      && request.resource.data.votes == {}
+                      && request.resource.data.approvers is list
+                      && request.resource.data.approvers.size() >= 1
+                      && request.resource.data.approvers.size() == request.resource.data.approvers.toSet().size()
+                      && request.resource.data.approvers.toSet()
+                           == get(groupPath(groupId)).data.memberIds.toSet().difference([request.auth.uid].toSet());
+
+        allow update: if signedIn()
+                      && request.auth.uid in resource.data.approvers
+                      && !(request.auth.uid in resource.data.votes)
+                      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes'])
+                      && request.resource.data.votes.diff(resource.data.votes).affectedKeys().hasOnly([request.auth.uid])
+                      && request.resource.data.votes[request.auth.uid] is bool;
+
+        allow delete: if isOwner(resource.data.uid) && resource.data.votes.size() == 0;
+      }
     }
   }
 }

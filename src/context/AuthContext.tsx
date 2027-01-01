@@ -23,7 +23,7 @@ import {
   Timestamp,
 } from "firebase/firestore";
 import { localDateKey } from "@/lib/dates";
-import { ensureMember } from "@/lib/people";
+import { ensureOriginalGroup } from "@/lib/groups";
 import {
   getFirebaseAuth,
   getDb,
@@ -95,7 +95,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         setProfile(u ? await ensureUserProfile(u) : null);
         if (u) {
-          ensureMember(u.uid).catch((err) => console.error("Joining member list failed:", err));
+          getDoc(doc(getDb(), "users", u.uid))
+            .then((s) => ensureOriginalGroup(u.uid, (s.data()?.groupIds as string[] | undefined) ?? []))
+            .catch((err) => console.warn("First group setup failed:", err));
           // Keep the profile live (name/photo edits on the Profile tab).
           stopProfile = onSnapshot(
             doc(getDb(), "users", u.uid),

@@ -22,7 +22,7 @@ const TABS = [
   },
   {
     href: "/friends",
-    label: "Friends",
+    label: "Groups",
     icon: (
       <>
         <circle cx="9" cy="8" r="3.5" />

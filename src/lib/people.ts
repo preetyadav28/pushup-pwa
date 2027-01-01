@@ -21,31 +21,10 @@ import type { DaySummary } from "./stats";
 import type { DinnerClaim } from "./dinners";
 
 /**
- * Everyone who signs in is in the one challenge.
- *   users/{uid}            profile (name/photo/startDate), readable by all members
- *   users/{uid}/days/{d}   daily summaries, readable by all members
- *   meta/members           { uids } — who's in (the rules use it to check that a
- *                          dinner claim asks every other member)
- *   dinnerClaims/{id}      { uid, approvers, votes, createdAt }
+ * Profiles and daily summaries (readable by anyone you share a group with).
+ *   users/{uid}            profile (name/photo/startDate/groupIds)
+ *   users/{uid}/days/{d}   daily summaries
  */
-
-const membersRef = () => doc(getDb(), "meta", "members");
-
-/** Add me to the member list (no-op if I'm already on it). */
-export async function ensureMember(uid: string): Promise<void> {
-  await setDoc(membersRef(), { uids: arrayUnion(uid) }, { merge: true });
-}
-
-export function subscribePeople(
-  onData: (people: UserProfile[]) => void,
-  onError: (err: unknown) => void,
-): () => void {
-  return onSnapshot(
-    collection(getDb(), "users"),
-    (snap) => onData(snap.docs.map((d) => ({ ...(d.data() as UserProfile), uid: d.id }))),
-    onError,
-  );
-}
 
 function toDay(v: Record<string, unknown>, id: string): DaySummary {
   return {
@@ -70,53 +49,6 @@ export function subscribeYearDays(
     (snap) => onData(snap.docs.map((d) => toDay(d.data(), d.id))),
     onError,
   );
-}
-
-export function subscribeClaims(
-  onData: (claims: DinnerClaim[]) => void,
-  onError: (err: unknown) => void,
-): () => void {
-  return onSnapshot(
-    collection(getDb(), "dinnerClaims"),
-    (snap) =>
-      onData(
-        snap.docs.map((d) => {
-          const v = d.data();
-          return {
-            id: d.id,
-            uid: String(v.uid),
-            approvers: (v.approvers as string[]) ?? [],
-            votes: (v.votes as Record<string, boolean>) ?? {},
-            createdAtMs: (v.createdAt as Timestamp | null)?.toMillis() ?? Date.now(),
-          };
-        }),
-      ),
-    onError,
-  );
-}
-
-export class ClaimError extends Error {}
-
-/** "My dinner is done": every other member has to confirm it. */
-export async function createClaim(uid: string): Promise<void> {
-  const snap = await getDoc(membersRef());
-  const uids = ((snap.data()?.uids as string[]) ?? []).filter((u) => u !== uid);
-  if (uids.length === 0) throw new ClaimError("There's nobody else to confirm it yet.");
-  await addDoc(collection(getDb(), "dinnerClaims"), {
-    uid,
-    approvers: uids,
-    votes: {},
-    createdAt: serverTimestamp(),
-  });
-}
-
-export async function voteOnClaim(claimId: string, me: string, yes: boolean): Promise<void> {
-  await updateDoc(doc(getDb(), "dinnerClaims", claimId), { [`votes.${me}`]: yes });
-}
-
-/** Withdraw my own claim before anyone has voted. */
-export async function cancelClaim(claimId: string): Promise<void> {
-  await deleteDoc(doc(getDb(), "dinnerClaims", claimId));
 }
 
 export async function updateMyProfile(

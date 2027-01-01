@@ -11,7 +11,8 @@ import BottomNav from "@/components/BottomNav";
 import EveryoneToday from "@/components/EveryoneToday";
 import DinnerConfirmations from "@/components/DinnerConfirmations";
 import IosBadgePrompt from "@/components/IosBadgePrompt";
-import { useEveryone } from "@/hooks/useEveryone";
+import { useCircle, useCurrentGroup } from "@/hooks/useCircle";
+import GroupSwitcher from "@/components/GroupSwitcher";
 import { publicName, publicPhoto } from "@/lib/types";
 
 function initials(name: string | null, email: string | null): string {
@@ -30,7 +31,8 @@ export default function ProfileScreen() {
   const { days } = useDays(user?.uid);
   const streak = streaks(days, today.date).current;
   const router = useRouter();
-  const { rows, claims, loading: everyoneLoading } = useEveryone(!!user);
+  const { groups, rowsFor, nameOf, loading: circleLoading } = useCircle(user?.uid);
+  const { current, choose } = useCurrentGroup(groups);
 
   // Came from an invite link before signing in: go back to it.
   useEffect(() => {
@@ -109,9 +111,31 @@ export default function ProfileScreen() {
         )}
       </section>
 
-      <DinnerConfirmations claims={claims} rows={rows} me={user.uid} />
+      <DinnerConfirmations groups={groups} nameOf={nameOf} me={user.uid} />
 
-      <EveryoneToday rows={rows} me={user.uid} loading={everyoneLoading} />
+      {current ? (
+        <>
+          <GroupSwitcher groups={groups} current={current} onChoose={choose} />
+          <EveryoneToday
+            rows={rowsFor(current.id)}
+            me={user.uid}
+            loading={circleLoading}
+            title={groups.length > 1 ? "Today" : `${current.name} today`}
+          />
+        </>
+      ) : (
+        !circleLoading && (
+          <section className="card">
+            <h2 className="card__heading">Join the challenge with friends</h2>
+            <p className="card__text">
+              Create a group and share its invite code, or join a friend&apos;s group with their code.
+            </p>
+            <Link href="/friends" className="btn btn--primary">
+              Create or join a group
+            </Link>
+          </section>
+        )
+      )}
 
       <section className="card">
         <h2 className="card__heading">Today&apos;s sets</h2>
