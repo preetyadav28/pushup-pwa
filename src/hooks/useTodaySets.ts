@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { challengeTarget, dayOfYear, daysInYear, localDateKey } from "@/lib/dates";
+import { appNow } from "@/lib/preview";
 import { subscribeSetsForDate, type SavedSet } from "@/lib/sets";
 
 export type Today = {
@@ -12,7 +13,7 @@ export type Today = {
 };
 
 function computeToday(): Today {
-  const now = new Date();
+  const now = appNow();
   return {
     date: localDateKey(now),
     dayOfYear: dayOfYear(now),

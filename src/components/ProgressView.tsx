@@ -8,6 +8,12 @@ import { useToday } from "@/hooks/useTodaySets";
 import { getDb } from "@/lib/firebase";
 import { missedDays, parseKey, records, streaks, yearGrid } from "@/lib/stats";
 import type { UserProfile } from "@/lib/types";
+import { fetchBestSet } from "@/lib/sets";
+
+function shortDate(key: string): string {
+  const { y, m, d } = parseKey(key);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
 
 /** The Progress tab for any member (yours, or a friend's). */
 export default function ProgressView({ uid }: { uid: string }) {
@@ -24,6 +30,18 @@ export default function ProgressView({ uid }: { uid: string }) {
       ),
     [uid],
   );
+
+  // Re-check the best set whenever a new set lands (the day totals change).
+  const [bestSet, setBestSet] = useState<{ reps: number; date: string } | null | undefined>(undefined);
+  const totalSets = days.reduce((n, d) => n + d.sets, 0);
+  useEffect(() => {
+    fetchBestSet(uid)
+      .then(setBestSet)
+      .catch((err) => {
+        console.error("Best set failed:", err);
+        setBestSet(null);
+      });
+  }, [uid, totalSets]);
 
   const year = parseKey(today.date).y;
   const s = useMemo(() => streaks(days, today.date), [days, today.date]);
@@ -52,9 +70,9 @@ export default function ProgressView({ uid }: { uid: string }) {
           <p className="tile__sub">in {year}</p>
         </div>
         <div className="tile">
-          <p className="tile__label">Total pushups</p>
-          <p className="tile__value">{r.totalReps.toLocaleString()}</p>
-          <p className="tile__sub">all time</p>
+          <p className="tile__label">Best set</p>
+          <p className="tile__value">{bestSet === undefined ? "…" : bestSet ? bestSet.reps : "—"}</p>
+          <p className="tile__sub">{bestSet ? shortDate(bestSet.date) : bestSet === null ? "No sets yet" : " "}</p>
         </div>
         <div className="tile">
           <p className="tile__label">Days completed</p>
@@ -63,6 +81,11 @@ export default function ProgressView({ uid }: { uid: string }) {
             <small> / {r.daysSoFar}</small>
           </p>
           <p className="tile__sub">in {year}</p>
+        </div>
+        <div className="tile tile--wide">
+          <p className="tile__label">Total pushups</p>
+          <p className="tile__value">{r.totalReps.toLocaleString()}</p>
+          <p className="tile__sub">all time</p>
         </div>
       </section>
 

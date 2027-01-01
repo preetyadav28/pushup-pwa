@@ -7,6 +7,7 @@ import { useAuth } from "@/context/AuthContext";
 import CameraTracker, { type ChallengeInfo } from "@/components/CameraTracker";
 import Spinner from "@/components/Spinner";
 import { useTodaySets } from "@/hooks/useTodaySets";
+import { previewDate } from "@/lib/preview";
 
 function Loading() {
   return (
@@ -56,12 +57,16 @@ function TrainScreen() {
         <h1 className="train__title">Day {challengeRef.current.dayOfYear} challenge</h1>
         <span className="train__spacer" aria-hidden="true" />
       </header>
+      {previewDate() ? (
+        <p className="card__text train__preview">Recording is off in preview mode. Exit the preview to record.</p>
+      ) : (
       <CameraTracker
         mode="challenge"
         challenge={challengeRef.current}
         todayReps={totalReps}
         todayLoaded={!todayLoading}
       />
+      )}
     </main>
   );
 }

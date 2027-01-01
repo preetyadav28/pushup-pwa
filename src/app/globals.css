@@ -2182,3 +2182,33 @@ a.btn {
 .dinner-num--due {
   color: #ff8f8f;
 }
+
+.preview-banner {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: calc(env(safe-area-inset-top) + 8px) 12px 8px;
+  background: #fbb315;
+  color: #2b1d00;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.preview-banner button {
+  border: 0;
+  border-radius: 999px;
+  padding: 4px 12px;
+  background: #2b1d00;
+  color: #fbb315;
+  font: inherit;
+  cursor: pointer;
+}
+
+.train__preview {
+  padding: 24px;
+  text-align: center;
+}

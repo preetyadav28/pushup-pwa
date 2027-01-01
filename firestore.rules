@@ -4,7 +4,7 @@ rules_version = '2';
 //
 // Sets are counted on the phone, so these rules are the server-side check
 // that a modified app can't write impossible data:
-//   - only you can write or read your own sets
+//   - only you can write your own sets (members can read them)
 //   - every field must be present and of the right type; no extra fields
 //   - the date must be within 2 days of the server's clock (no backdating)
 //   - reps must fit the duration (≥ 250 ms per rep) and be ≤ 1000 per set
@@ -136,8 +136,8 @@ service cloud.firestore {
       allow delete: if false;
 
       match /sets/{setId} {
-        // Individual sets are private to their owner.
-        allow read: if isOwner(userId);
+        // Members can see each other's sets (best set on the Progress page).
+        allow read: if signedIn();
         allow create: if isOwner(userId)
                       && validSet(request.resource.data, userId)
                       && linkedToDay(userId, setId, request.resource.data.date);

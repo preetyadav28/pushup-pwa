@@ -4,6 +4,7 @@ import { AuthProvider } from "@/context/AuthContext";
 import MobileGate from "@/components/MobileGate";
 import ServiceWorkerRegister from "@/components/ServiceWorkerRegister";
 import HomeScreenSync from "@/components/HomeScreenSync";
+import PreviewBanner from "@/components/PreviewBanner";
 
 export const metadata: Metadata = {
   title: "Pushup Tracker",
@@ -41,6 +42,7 @@ export default function RootLayout({
     <html lang="en">
       <body>
         <AuthProvider>
+          <PreviewBanner />
           <div className="app-shell">{children}</div>
           <HomeScreenSync />
         </AuthProvider>
