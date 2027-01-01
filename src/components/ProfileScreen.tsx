@@ -4,6 +4,9 @@ import { useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
 import { useTodaySets } from "@/hooks/useTodaySets";
+import { useDays } from "@/hooks/useDays";
+import { streaks } from "@/lib/stats";
+import BottomNav from "@/components/BottomNav";
 
 function initials(name: string | null, email: string | null): string {
   const source = name || email || "?";
@@ -19,6 +22,8 @@ export default function ProfileScreen() {
   const { user, profile, signOutUser } = useAuth();
   const [signingOut, setSigningOut] = useState(false);
   const { today, sets, loading, error, totalReps } = useTodaySets(user?.uid);
+  const { days } = useDays(user?.uid);
+  const streak = streaks(days, today.date).current;
 
   if (!user) return null;
 
@@ -53,6 +58,11 @@ export default function ProfileScreen() {
           <p className="profile__hello">Hi {firstName}</p>
           <h1 className="profile__name">Day {today.dayOfYear} of {today.daysInYear}</h1>
         </div>
+        {streak > 0 && (
+          <span className="profile__streak" title="Challenge streak">
+            🔥 {streak}
+          </span>
+        )}
       </header>
 
       <section className={`card challenge ${done ? "challenge--done" : ""}`}>
@@ -99,11 +109,12 @@ export default function ProfileScreen() {
           <p className="card__text">{loading ? "Loading…" : "No sets yet today."}</p>
         ) : (
           <ul className="setlist">
-            {sets.map((s) => (
+            {sets.map((s, i) => (
               <li key={s.id} className="setlist__item">
                 <span className="setlist__reps">{s.reps}</span>
                 <span className="setlist__meta">
                   {s.mode === "challenge" ? "Challenge" : "Free train"} · {timeOf(s.startedAt)}
+                  {sets.length > 1 && ` · ${sets.slice(0, i + 1).reduce((n, x) => n + x.reps, 0)} total`}
                 </span>
                 <span
                   className={`setlist__badge ${s.verified ? "setlist__badge--ok" : ""}`}
@@ -125,6 +136,7 @@ export default function ProfileScreen() {
       >
         {signingOut ? "Signing out…" : "Sign out"}
       </button>
+      <BottomNav />
     </main>
   );
 }

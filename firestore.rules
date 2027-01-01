@@ -11,7 +11,11 @@ rules_version = '2';
 //   - one rep detail per rep, and attempts.counted must equal reps
 //   - challenge sets must use the day-of-year as the target
 //   - createdAt must be the server's own timestamp
-//   - saved sets can't be edited (delete is allowed)
+//   - saved sets can't be edited or deleted
+//
+// Daily summaries (users/{uid}/days/{date}) can only change together with a
+// brand-new set for that date, and must go up by exactly that set's reps,
+// verified reps and 1 set. A set can only be saved alongside its day update.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -21,6 +25,14 @@ service cloud.firestore {
 
     function isOwner(uid) {
       return signedIn() && request.auth.uid == uid;
+    }
+
+    function setPath(uid, id) {
+      return /databases/$(database)/documents/users/$(uid)/sets/$(id);
+    }
+
+    function dayPath(uid, date) {
+      return /databases/$(database)/documents/users/$(uid)/days/$(date);
     }
 
     function dateNearNow(d) {
@@ -53,6 +65,33 @@ service cloud.firestore {
           && s.createdAt == request.time;
     }
 
+    // The day summary written in the same batch must point at this set.
+    function linkedToDay(uid, setId, date) {
+      return existsAfter(dayPath(uid, date))
+          && getAfter(dayPath(uid, date)).data.lastSetId == setId;
+    }
+
+    function validDayWrite(uid, date) {
+      let d = request.resource.data;
+      let fields = ['date', 'dayOfYear', 'target', 'reps', 'verifiedReps', 'sets',
+                    'lastSetId', 'updatedAt'];
+      let s = getAfter(setPath(uid, d.lastSetId)).data;
+      let oldReps = resource == null ? 0 : resource.data.reps;
+      let oldVerified = resource == null ? 0 : resource.data.verifiedReps;
+      let oldSets = resource == null ? 0 : resource.data.sets;
+      return d.keys().hasOnly(fields) && d.keys().hasAll(fields)
+          && d.date == date
+          && d.lastSetId is string
+          && !exists(setPath(uid, d.lastSetId))
+          && existsAfter(setPath(uid, d.lastSetId))
+          && s.date == date
+          && d.dayOfYear == s.dayOfYear && d.target == s.dayOfYear
+          && d.reps == oldReps + s.reps
+          && d.verifiedReps == oldVerified + (s.verified ? s.reps : 0)
+          && d.sets == oldSets + 1
+          && d.updatedAt == request.time;
+    }
+
     match /users/{userId} {
       // Profiles are readable by signed-in users (names/photos for friends).
       allow read: if signedIn();
@@ -62,9 +101,17 @@ service cloud.firestore {
       match /sets/{setId} {
         // Private for now; friend groups will be granted read in Phase 7.
         allow read: if isOwner(userId);
-        allow create: if isOwner(userId) && validSet(request.resource.data, userId);
-        allow update: if false;
-        allow delete: if isOwner(userId);
+        allow create: if isOwner(userId)
+                      && validSet(request.resource.data, userId)
+                      && linkedToDay(userId, setId, request.resource.data.date);
+        allow update, delete: if false;
+      }
+
+      match /days/{date} {
+        // Private for now; friend groups will be granted read in Phase 7.
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId) && validDayWrite(userId, date);
+        allow delete: if false;
       }
     }
   }

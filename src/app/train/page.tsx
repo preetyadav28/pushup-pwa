@@ -22,7 +22,7 @@ function TrainScreen() {
   const router = useRouter();
   const params = useSearchParams();
   const mode: SetMode = params.get("mode") === "free" ? "free" : "challenge";
-  const { today, totalReps } = useTodaySets(user?.uid);
+  const { today, totalReps, loading: todayLoading } = useTodaySets(user?.uid);
 
   // Pin the date for this visit, so a set that runs past midnight still
   // counts toward the day it started on.
@@ -59,7 +59,12 @@ function TrainScreen() {
         <h1 className="train__title">{mode === "challenge" ? "Daily challenge" : "Free train"}</h1>
         <span className="train__spacer" aria-hidden="true" />
       </header>
-      <CameraTracker mode={mode} challenge={challengeRef.current} todayReps={totalReps} />
+      <CameraTracker
+        mode={mode}
+        challenge={challengeRef.current}
+        todayReps={totalReps}
+        todayLoaded={!todayLoading}
+      />
     </main>
   );
 }

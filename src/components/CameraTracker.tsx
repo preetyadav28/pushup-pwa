@@ -53,6 +53,8 @@ type Props = {
   challenge: ChallengeInfo;
   /** Reps already saved today (live), for challenge progress. */
   todayReps: number;
+  /** False until today's earlier sets have loaded (so the start point is right). */
+  todayLoaded: boolean;
 };
 /** Sticky feedback: stays until a new message replaces it or a rep counts. */
 type Feedback = { id: number; text: string; tone: "good" | "bad" | "info" };
@@ -155,7 +157,7 @@ function attemptText(a: Attempt): string {
   }
 }
 
-export default function CameraTracker({ mode, challenge, todayReps }: Props) {
+export default function CameraTracker({ mode, challenge, todayReps, todayLoaded }: Props) {
   const { user } = useAuth();
   const [enabled, setEnabled] = useState(false);
   const { stream, error: cameraError } = useCamera(enabled);
@@ -260,12 +262,14 @@ export default function CameraTracker({ mode, challenge, todayReps }: Props) {
 
           const ch = challengeRef.current;
           const total = baselineRef.current + ev.count;
+          // Challenge mode counts on from today's earlier sets (31 → 32, 33…).
+          const spoken = modeRef.current === "challenge" ? total : ev.count;
           if (modeRef.current === "challenge" && !goalAnnouncedRef.current && total >= ch.target) {
             goalAnnouncedRef.current = true;
-            speak(`${ev.count}. Day ${ch.dayOfYear} complete!`, sounds.ready, 0);
+            speak(`${spoken}. Day ${ch.dayOfYear} complete!`, sounds.ready, 0);
             showFeedback(`Day ${ch.dayOfYear} done! Keep going or tap Finish`, "good");
           } else {
-            speak(String(ev.count), sounds.rep, 0);
+            speak(String(spoken), sounds.rep, 0);
           }
         } else if (ev.type === "calibrated") {
           speak("Ready. Go!", sounds.ready);
@@ -434,8 +438,8 @@ export default function CameraTracker({ mode, challenge, todayReps }: Props) {
     hiddenSinceRef.current = null;
     rotatedFrameRef.current = false;
     fpsStatsRef.current = { frames: 0, since: 0 };
-    goalAnnouncedRef.current = false;
     baselineRef.current = todayReps;
+    goalAnnouncedRef.current = todayReps >= challenge.target;
     guidanceRef.current = { text: "", since: 0, announced: false };
     setSnap(counterRef.current.snapshot);
     setFeedback(null);
@@ -613,7 +617,7 @@ export default function CameraTracker({ mode, challenge, todayReps }: Props) {
         <p className="tracker-intro__mode">
           {mode === "challenge"
             ? `Day ${challenge.dayOfYear} challenge · ${challenge.target} pushup${challenge.target === 1 ? "" : "s"}${
-                todayReps > 0 ? ` · ${todayReps} done today` : ""
+                todayReps > 0 ? ` · continuing from ${todayReps}` : ""
               }`
             : "Free train · as many as you like"}
         </p>
@@ -629,8 +633,8 @@ export default function CameraTracker({ mode, challenge, todayReps }: Props) {
             one beeps.
           </li>
         </ol>
-        <button type="button" className="btn btn--primary" onClick={start}>
-          Start
+        <button type="button" className="btn btn--primary" onClick={start} disabled={!todayLoaded}>
+          {todayLoaded ? "Start" : "Loading today's sets…"}
         </button>
         {modelStatus === "error" && (
           <p className="tracker__error">
@@ -696,14 +700,14 @@ export default function CameraTracker({ mode, challenge, todayReps }: Props) {
 
             {mode === "challenge" && (
               <div className="tracker__goal">
-                Day {challenge.dayOfYear}: {baselineRef.current + snap.count} / {challenge.target}
+                This set {snap.count} · Goal {challenge.target}
                 {baselineRef.current + snap.count >= challenge.target ? " ✓" : ""}
               </div>
             )}
 
             <div className={`tracker__count ${counting ? "" : "tracker__count--idle"}`}>
               <span key={repFlash} className="tracker__countNum">
-                {snap.count}
+                {mode === "challenge" ? baselineRef.current + snap.count : snap.count}
               </span>
             </div>
 
