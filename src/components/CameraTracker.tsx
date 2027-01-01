@@ -538,6 +538,15 @@ export default function CameraTracker({ mode, challenge, todayReps, todayLoaded 
     if (set) persist(set);
   };
 
+  // Today turned out to be done already (e.g. the server's numbers arrived
+  // late, or it was finished on another phone): stop recording.
+  useEffect(() => {
+    if (enabled && !autoDoneRef.current && todayLoaded && todayReps >= challenge.target) {
+      stopSpeech();
+      setEnabled(false);
+    }
+  }, [enabled, todayLoaded, todayReps, challenge.target]);
+
   // Target reached: end and save the set straight away.
   const finishRef = useRef(finish);
   finishRef.current = finish;

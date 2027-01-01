@@ -114,7 +114,7 @@ export function saveSet(
 export function subscribeSetsForDate(
   uid: string,
   date: string,
-  onData: (sets: SavedSet[]) => void,
+  onData: (sets: SavedSet[], fromServer: boolean) => void,
   onError: (err: unknown) => void,
 ): () => void {
   const q = query(collection(getDb(), "users", uid, "sets"), where("date", "==", date));
@@ -131,7 +131,7 @@ export function subscribeSetsForDate(
           }) as SavedSet,
       );
       sets.sort((a, b) => a.startedAt - b.startedAt);
-      onData(sets);
+      onData(sets, !snap.metadata.fromCache);
     },
     onError,
   );

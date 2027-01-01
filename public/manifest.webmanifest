@@ -27,34 +27,12 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
-    }
-  ],
-  "shortcuts": [
-    {
-      "name": "Today's challenge",
-      "short_name": "Challenge",
-      "description": "Start today's pushups",
-      "url": "/train",
-      "icons": [
-        {
-          "src": "/icons/shortcut-challenge.png",
-          "sizes": "96x96",
-          "type": "image/png"
-        }
-      ]
     },
     {
-      "name": "Dinners",
-      "short_name": "Dinners",
-      "description": "Who owes a dinner",
-      "url": "/dinners",
-      "icons": [
-        {
-          "src": "/icons/shortcut-leaderboard.png",
-          "sizes": "96x96",
-          "type": "image/png"
-        }
-      ]
+      "src": "/icons/icon-monochrome-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "monochrome"
     }
   ]
 }

@@ -46,12 +46,16 @@ export function useTodaySets(uid: string | null | undefined) {
     if (!uid) return;
     setLoading(true);
     setError(null);
+    // Slow or unreachable server: fall back to the phone's copy after 8 s.
+    const fallback = setTimeout(() => setLoading(false), 8000);
     const unsubscribe = subscribeSetsForDate(
       uid,
       today.date,
-      (next) => {
+      (next, fromServer) => {
         setSets(next);
-        setLoading(false);
+        // The phone's saved copy can be empty or out of date: wait for the
+        // server's answer, unless we're offline (then the copy is all we have).
+        if (fromServer || (typeof navigator !== "undefined" && !navigator.onLine)) setLoading(false);
       },
       (err) => {
         console.error("Failed to load today's sets:", err);
@@ -59,7 +63,10 @@ export function useTodaySets(uid: string | null | undefined) {
         setLoading(false);
       },
     );
-    return unsubscribe;
+    return () => {
+      clearTimeout(fallback);
+      unsubscribe();
+    };
   }, [uid, today.date]);
 
   const totalReps = sets.reduce((n, s) => n + s.reps, 0);
