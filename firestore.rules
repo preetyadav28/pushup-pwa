@@ -164,7 +164,7 @@ service cloud.firestore {
       allow delete: if false;
 
       match /sets/{setId} {
-        // Private for now; friend groups will be granted read in Phase 7.
+        // Individual sets are private to their owner.
         allow read: if isOwner(userId);
         allow create: if isOwner(userId)
                       && validSet(request.resource.data, userId)
