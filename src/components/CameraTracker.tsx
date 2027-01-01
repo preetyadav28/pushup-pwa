@@ -107,6 +107,7 @@ export default function CameraTracker() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [repFlash, setRepFlash] = useState(0);
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [showDebug, setShowDebug] = useState(false);
 
   useEffect(() => {
     soundOnRef.current = soundOn;
@@ -409,7 +410,29 @@ export default function CameraTracker() {
               </div>
             )}
 
-            <span className="tracker__fps">{fps} fps</span>
+            {showDebug && snap.debug && (
+              <div className="tracker__debug">
+                <div>side: {snap.debug.side}</div>
+                <div>elbow: {snap.debug.elbow}°</div>
+                <div>knee: {snap.debug.kneeAngle}°</div>
+                <div>knee height: {snap.debug.kneeHeight}</div>
+                <div>hip offset: {snap.debug.hipOffset}</div>
+                <div>knee offset: {snap.debug.kneeOffset}</div>
+                <div>body↔floor: {snap.debug.bodyToFloor}°</div>
+                <div>tilt: {snap.debug.tilt}°</div>
+                <div>frame: {snap.debug.portraitFrame ? "portrait" : "landscape"}</div>
+                <div>form: {snap.formIssue ?? "ok"}</div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="tracker__fps"
+              onClick={() => setShowDebug((v) => !v)}
+              aria-label="Show measurements"
+            >
+              {fps} fps {showDebug ? "▾" : "▸"}
+            </button>
           </>
         )}
       </div>

@@ -49,8 +49,22 @@ export type CounterSnapshot = {
   depth: number;
   /** 0..1 while holding still to calibrate. */
   calibrationProgress: number;
-  /** Live form problem, for on-screen feedback. */
+  /** Live form problem, for on-screen feedback (only once in position). */
   formIssue: FormIssue;
+  /** Latest raw measurements, for the on-screen readout. */
+  debug: CounterDebug | null;
+};
+
+export type CounterDebug = {
+  side: "left" | "right";
+  elbow: number;
+  kneeAngle: number;
+  kneeHeight: number;
+  hipOffset: number;
+  kneeOffset: number;
+  bodyToFloor: number;
+  tilt: number;
+  portraitFrame: boolean;
 };
 
 export const DEFAULT_CONFIG = {
@@ -72,8 +86,12 @@ export const DEFAULT_CONFIG = {
   calibrationHeightNoise: 0.05,
   minTopElbow: 150,
 
-  /** Body (shoulder→ankle) must be within this many degrees of horizontal. */
+  /** Body (shoulder→ankle) must be within this many degrees of horizontal in
+   *  a landscape frame (blocks standing / wall pushups). */
   maxBodyTilt: 40,
+  /** Body line must be within this many degrees of the floor line (hands →
+   *  toes). Works whichever way the camera image is rotated. */
+  maxBodyToFloorAngle: 35,
   /** Median knee angle during a rep must be at least this (straight legs). */
   minKneeAngle: 150,
   /** Knee height above the floor at the top, in body lengths. */
@@ -142,6 +160,10 @@ type Pose = {
   /** Body length as a fraction of the frame width. */
   bodyFrac: number;
   tilt: number;
+  /** Angle between the body line and the floor line (hands → toes). */
+  bodyToFloor: number;
+  portraitFrame: boolean;
+  side: SideName;
   /** Key points too close to the frame edge. */
   atEdge: boolean;
 };
@@ -189,6 +211,7 @@ export class RepCounter {
   private depth = 0;
   private calibrationProgress = 0;
   private formIssue: FormIssue = null;
+  private debug: CounterDebug | null = null;
 
   // Calibration
   private calibrated = false;
@@ -233,6 +256,7 @@ export class RepCounter {
       depth: this.depth,
       calibrationProgress: this.calibrationProgress,
       formIssue: this.formIssue,
+      debug: this.debug,
     };
   }
 
@@ -291,7 +315,20 @@ export class RepCounter {
       kneeDev: this.kneeDevF.filter(p.kneeDev, timeMs),
     };
 
-    this.formIssue = this.liveFormIssue(smooth);
+    // Only flag form once the person is actually in a pushup position, so the
+    // skeleton doesn't turn orange while walking into frame or setting up.
+    this.formIssue = this.basicProblem(p) ? null : this.liveFormIssue(smooth);
+    this.debug = {
+      side: p.side,
+      elbow: Math.round(p.elbowAngle),
+      kneeAngle: Math.round(smooth.kneeAngle),
+      kneeHeight: +smooth.kneeH.toFixed(3),
+      hipOffset: +smooth.hipDev.toFixed(3),
+      kneeOffset: +smooth.kneeDev.toFixed(3),
+      bodyToFloor: Math.round(p.bodyToFloor),
+      tilt: Math.round(p.tilt),
+      portraitFrame: p.portraitFrame,
+    };
 
     if (!this.calibrated) this.calibrate(p, elbow, smooth, timeMs, events);
     else this.track(p, elbow, smooth, timeMs, events);
@@ -312,7 +349,8 @@ export class RepCounter {
     for (const s of ["left", "right"] as SideName[]) {
       this.sideScore[s] = 0.7 * this.sideScore[s] + 0.3 * score(s);
     }
-    const k = SIDES[this.sideScore.left >= this.sideScore.right ? "left" : "right"];
+    const sideName: SideName = this.sideScore.left >= this.sideScore.right ? "left" : "right";
+    const k = SIDES[sideName];
 
     const upperMin = this.cfg.visibilityMin;
     const lowerMin = this.calibrated ? this.cfg.visibilityLenient : this.cfg.visibilityMin;
@@ -353,11 +391,11 @@ export class RepCounter {
       this.bodyLen === null ? bodyLenRaw : this.bodyLen + 0.2 * (bodyLenRaw - this.bodyLen);
     const L = this.bodyLen;
 
-    // Floor line: through the hands and the lowest of knee/ankle/toe (they're
-    // on the floor in any pushup), so a slightly tilted phone doesn't matter.
-    const lowest = [K, A, foot].reduce((lo, q) => (q.y > lo.y ? q : lo));
-    let dir = sub(lowest, W);
-    if (norm(dir) < L * 0.2) dir = { x: 1, y: 0 };
+    // Floor line: through the hands and the toes, which are on the floor in
+    // any pushup. It doesn't use the image's up/down, so it works however the
+    // camera image is rotated or the phone is tilted.
+    let dir = sub(foot, W);
+    if (norm(dir) < L * 0.2) dir = sub(A, S);
     const dn = norm(dir);
     let n: Pt = { x: -dir.y / dn, y: dir.x / dn };
     if (dot(sub(S, W), n) < 0) n = { x: -n.x, y: -n.y };
@@ -373,6 +411,9 @@ export class RepCounter {
     const kneeDev = dot(sub(K, projK), n) / L;
 
     const tilt = (Math.atan2(Math.abs(S.y - A.y), Math.abs(S.x - A.x)) * 180) / Math.PI;
+    const bodyDir = sub(A, S);
+    const cosBF = Math.abs(dot(bodyDir, dir)) / ((norm(bodyDir) * norm(dir)) || 1);
+    const bodyToFloor = (Math.acos(Math.min(1, cosBF)) * 180) / Math.PI;
     const margin = 0.01;
     const atEdge = [S, W, K, A, foot].some(
       (q) =>
@@ -394,6 +435,9 @@ export class RepCounter {
         kneeDev,
         bodyFrac: L / width,
         tilt,
+        bodyToFloor,
+        portraitFrame: height > width,
+        side: sideName,
         atEdge,
       },
     };
@@ -421,14 +465,29 @@ export class RepCounter {
     return "";
   }
 
-  /** Framing / position problems that block calibration. */
-  private positionProblem(p: Pose, elbow: number): string | null {
-    if (p.tilt > this.cfg.maxBodyTilt) {
+  /**
+   * Is this person in a pushup position at all (framing + orientation)?
+   * Returns a guidance message if not. Form (knees/hips) is checked separately.
+   */
+  private basicProblem(p: Pose): string | null {
+    // An upright body in a landscape frame is someone standing or doing wall
+    // pushups. An upright body in a PORTRAIT frame is what a sideways phone
+    // with screen rotation locked produces, so that's allowed.
+    if (p.tilt > this.cfg.maxBodyTilt && !(p.portraitFrame && p.tilt > 90 - this.cfg.maxBodyTilt)) {
       return "Film from the side with the phone sideways, and get into pushup position";
     }
     if (p.atEdge) return "Move the phone further away so your whole body is in view";
     if (p.bodyFrac < this.cfg.minBodyFrac) return "Move the phone a little closer";
-    if (p.shoulderH < 0.1) return "Get into pushup position: hands on the floor";
+    if (p.bodyToFloor > this.cfg.maxBodyToFloorAngle || p.shoulderH < 0.1) {
+      return "Get into pushup position: hands and toes on the floor";
+    }
+    return null;
+  }
+
+  /** Problems that block calibration. */
+  private positionProblem(p: Pose, elbow: number): string | null {
+    const basic = this.basicProblem(p);
+    if (basic) return basic;
     if (this.formIssue) return this.formMessage(this.formIssue);
     if (elbow < this.cfg.minTopElbow) return "Straighten your arms and hold the top position";
     return null;

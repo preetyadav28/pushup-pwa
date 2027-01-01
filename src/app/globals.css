@@ -577,7 +577,23 @@ a.btn {
   }
 }
 
+.tracker__debug {
+  position: absolute;
+  left: 12px;
+  top: 64px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(11, 15, 20, 0.78);
+  color: #d7e2ec;
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  pointer-events: none;
+}
+
 .tracker__fps {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  padding: 4px 2px;
   position: absolute;
   right: 12px;
   bottom: 10px;

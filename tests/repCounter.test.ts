@@ -96,7 +96,8 @@ type FrameOpts = PoseOpts & {
   noisePx?: number;
   scale?: number; // px per cm
   facing?: "right" | "left";
-  rotated?: boolean; // phone held portrait / person upright in the image
+  rotated?: boolean; // sideways phone with rotation locked: portrait frame, body upright
+  uprightInLandscape?: boolean; // person genuinely upright (wall pushups) in a landscape frame
   visible?: boolean;
   wristShiftPx?: number;
 };
@@ -145,6 +146,7 @@ export class Sim {
       if ((o.facing ?? "right") === "left") x = 640 - x;
       if (v === p.W) x += o.wristShiftPx ?? 0;
       if (rotated) [x, y] = [480 - y, x]; // rotate 90° into a portrait frame
+      if (o.uprightInLandscape) [x, y] = [320 - (y - 240) * 0.62, 240 + (x - 320) * 0.62];
       return { x: (x + this.gauss() * noise) / width, y: (y + this.gauss() * noise) / height };
     };
 
@@ -313,10 +315,29 @@ test("starting in a sagging plank doesn't calibrate", () => {
 
 // --- Cheating / framing ---------------------------------------------------------
 
-test("upright body in the frame (wall pushups / phone upright) never counts", () => {
+test("sideways phone with screen rotation locked (image arrives rotated) still counts", () => {
   const rot = { rotated: true };
-  const sim = new Sim().hold(TOP, 2000, rot).reps(6, 1200, 65, rot).hold(TOP, 500, rot);
+  const sim = new Sim().start(rot).reps(6, 1200, 65, rot).hold(TOP, 500, rot);
+  assert.equal(sim.count, 6);
+});
+
+test("rotated image: knee pushups are still rejected", () => {
+  const rot = { rotated: true };
+  const knees = { rotated: true, mode: "knees-flat" as const };
+  const sim = new Sim().start(rot).reps(2, 1200, 65, rot).hold(TOP, 600, knees).reps(4, 1200, 65, knees).hold(TOP, 500, knees);
+  assert.equal(sim.count, 2);
+});
+
+test("upright body in a landscape frame (wall pushups) never counts", () => {
+  const up = { uprightInLandscape: true };
+  const sim = new Sim().hold(TOP, 2000, up).reps(6, 1200, 65, up).hold(TOP, 500, up);
   assert.equal(sim.count, 0);
+});
+
+test("no orange form warning while not in pushup position", () => {
+  const up = { uprightInLandscape: true, mode: "knees-flat" as const };
+  const sim = new Sim().hold(TOP, 1500, up);
+  assert.equal(sim.counter.snapshot.formIssue, null);
 });
 
 test("sliding the hands during a rep is rejected", () => {
