@@ -8,6 +8,7 @@ import { useTodaySets } from "@/hooks/useTodaySets";
 import { useDays } from "@/hooks/useDays";
 import { streaks } from "@/lib/stats";
 import BottomNav from "@/components/BottomNav";
+import HomeScreenSettings from "@/components/HomeScreenSettings";
 
 function initials(name: string | null, email: string | null): string {
   const source = name || email || "?";
@@ -143,6 +144,8 @@ export default function ProfileScreen() {
           </ul>
         )}
       </section>
+
+      <HomeScreenSettings />
 
       <button
         type="button"
