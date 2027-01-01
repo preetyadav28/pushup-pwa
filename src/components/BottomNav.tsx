@@ -15,6 +15,16 @@ const TABS = [
     icon: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
   },
   {
+    href: "/friends",
+    label: "Friends",
+    icon: (
+      <>
+        <circle cx="9" cy="8" r="3.5" />
+        <path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14a6.5 6.5 0 0 1 3 6" />
+      </>
+    ),
+  },
+  {
     href: "/history",
     label: "History",
     icon: (
@@ -31,7 +41,7 @@ export default function BottomNav() {
   return (
     <nav className="bottomnav" aria-label="Main">
       {TABS.map((t) => {
-        const active = pathname === t.href;
+        const active = t.href === "/" ? pathname === "/" : pathname.startsWith(t.href);
         return (
           <Link
             key={t.href}

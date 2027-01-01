@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
 import { useTodaySets } from "@/hooks/useTodaySets";
@@ -24,6 +25,21 @@ export default function ProfileScreen() {
   const { today, sets, loading, error, totalReps } = useTodaySets(user?.uid);
   const { days } = useDays(user?.uid);
   const streak = streaks(days, today.date).current;
+  const router = useRouter();
+
+  // Came from an invite link before signing in: go back to it.
+  useEffect(() => {
+    if (!user) return;
+    try {
+      const to = sessionStorage.getItem("returnTo");
+      if (to && to.startsWith("/") && !to.startsWith("//")) {
+        sessionStorage.removeItem("returnTo");
+        router.replace(to);
+      }
+    } catch {
+      /* storage unavailable */
+    }
+  }, [user, router]);
 
   if (!user) return null;
 

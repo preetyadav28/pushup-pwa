@@ -20,6 +20,7 @@ import { getDb } from "./firebase";
  * Data model:
  *   users/{uid}/sets/{setId}   one saved set (immutable once written)
  *   users/{uid}/days/{date}    daily summary: reps, verifiedReps, sets, target
+ *   users/{uid}/totals/{year}  yearly total: reps, verifiedReps, sets
  *
  * Each set and its day summary are written in ONE atomic batch, using
  * server-side increments (so it also works offline). The security rules
@@ -73,6 +74,20 @@ export function saveSet(
       date: set.date,
       dayOfYear: set.dayOfYear,
       target: set.dayOfYear,
+      reps: increment(set.reps),
+      verifiedReps: increment(set.verified ? set.reps : 0),
+      sets: increment(1),
+      lastSetId: ref.id,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true },
+  );
+  // Validated yearly total (cheap "Year" leaderboard).
+  const year = set.date.slice(0, 4);
+  batch.set(
+    doc(db, "users", uid, "totals", year),
+    {
+      year: Number(year),
       reps: increment(set.reps),
       verifiedReps: increment(set.verified ? set.reps : 0),
       sets: increment(1),

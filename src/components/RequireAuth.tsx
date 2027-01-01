@@ -12,7 +12,14 @@ export default function RequireAuth({ children }: { children: (user: User) => Re
   const router = useRouter();
 
   useEffect(() => {
-    if (!loading && !user) router.replace("/");
+    if (!loading && !user) {
+      try {
+        sessionStorage.setItem("returnTo", window.location.pathname + window.location.search);
+      } catch {
+        /* storage unavailable */
+      }
+      router.replace("/");
+    }
   }, [loading, user, router]);
 
   if (loading || !user) {
